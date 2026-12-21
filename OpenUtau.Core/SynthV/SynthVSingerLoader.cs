@@ -28,8 +28,14 @@ namespace OpenUtau.Core.SynthV {
 
         private static IEnumerable<string> GetSearchRoots() {
             var roots = new List<string>();
+            if (PathManager.Inst.SingersPaths != null) {
+                roots.AddRange(PathManager.Inst.SingersPaths.Where(p => !string.IsNullOrWhiteSpace(p)));
+            }
             if (!string.IsNullOrWhiteSpace(PathManager.Inst.SingersPath)) {
                 roots.Add(PathManager.Inst.SingersPath);
+            }
+            if (!string.IsNullOrWhiteSpace(PathManager.Inst.SingersInstallPath)) {
+                roots.Add(PathManager.Inst.SingersInstallPath);
             }
 
             string? xdgConfig = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
