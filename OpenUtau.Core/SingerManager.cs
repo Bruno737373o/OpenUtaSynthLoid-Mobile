@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -31,6 +31,7 @@ namespace OpenUtau.Core {
             var stopWatch = Stopwatch.StartNew();
             var singers = ClassicSingerLoader.FindAllSingers()
                 .Concat(Vogen.VogenSingerLoader.FindAllSingers())
+                .Concat(SynthV.SynthVSingerLoader.FindAllSingers())
                 .Distinct();
             Singers = singers
                 .ToLookup(s => s.Id)
