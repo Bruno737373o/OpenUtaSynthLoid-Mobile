@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using OpenUtau.Core.Render;
 
 namespace OpenUtau.Core.SynthV {
@@ -20,6 +21,39 @@ namespace OpenUtau.Core.SynthV {
         public double DurationSec { get; init; }
     }
 
+    internal sealed class ExplicitScorePhoneDto {
+        [JsonPropertyName("language")]
+        public string Language { get; init; } = "english";
+
+        [JsonPropertyName("token")]
+        public string Token { get; init; } = string.Empty;
+    }
+
+    internal sealed class ExplicitScoreNoteDto {
+        [JsonPropertyName("duration_seconds")]
+        public double DurationSeconds { get; init; }
+
+        [JsonPropertyName("pitch")]
+        public float Pitch { get; init; }
+
+        [JsonPropertyName("phones")]
+        public List<ExplicitScorePhoneDto> Phones { get; init; } = new List<ExplicitScorePhoneDto>();
+    }
+
+    internal sealed class ExplicitScoreDto {
+        [JsonPropertyName("start_seconds")]
+        public double StartSeconds { get; init; }
+
+        [JsonPropertyName("visible_begin_seconds")]
+        public double VisibleBeginSeconds { get; init; }
+
+        [JsonPropertyName("visible_end_seconds")]
+        public double VisibleEndSeconds { get; init; }
+
+        [JsonPropertyName("notes")]
+        public List<ExplicitScoreNoteDto> Notes { get; init; } = new List<ExplicitScoreNoteDto>();
+    }
+
     public sealed class SynthVScore {
         public double PhraseStartSec { get; init; }
         public double PhraseDurationSec { get; init; }
@@ -27,9 +61,88 @@ namespace OpenUtau.Core.SynthV {
         public List<SynthVPhoneEvent> Phones { get; init; } = new List<SynthVPhoneEvent>();
         public float[] PitchCurve { get; init; } = Array.Empty<float>();
 
-        public string ToJson() => JsonSerializer.Serialize(this, new JsonSerializerOptions {
-            WriteIndented = false,
-        });
+        public string ToJson() {
+            var explicitNotes = new List<ExplicitScoreNoteDto>();
+
+            if (Phones.Count > 0) {
+                // Agrupa/mapeia os fonemas para registros ExplicitScore válidos (sem espaços no token).
+                foreach (var p in Phones) {
+                    string token = SanitizeToken(p.Phoneme);
+                    if (string.IsNullOrEmpty(token)) {
+                        continue;
+                    }
+                    double dur = Math.Max(0.01, p.DurationSec);
+                    float pitch = Math.Clamp((float)p.MidiTone, 0f, 127f);
+                    explicitNotes.Add(new ExplicitScoreNoteDto {
+                        DurationSeconds = dur,
+                        Pitch = pitch,
+                        Phones = new List<ExplicitScorePhoneDto> {
+                            new ExplicitScorePhoneDto {
+                                Language = MapLanguageName(p.Language),
+                                Token = token,
+                            }
+                        }
+                    });
+                }
+            } else {
+                foreach (var n in Notes) {
+                    string token = SanitizeToken(n.Lyric);
+                    if (string.IsNullOrEmpty(token)) {
+                        continue;
+                    }
+                    double dur = Math.Max(0.01, n.DurationSec);
+                    float pitch = Math.Clamp((float)n.MidiTone, 0f, 127f);
+                    explicitNotes.Add(new ExplicitScoreNoteDto {
+                        DurationSeconds = dur,
+                        Pitch = pitch,
+                        Phones = new List<ExplicitScorePhoneDto> {
+                            new ExplicitScorePhoneDto {
+                                Language = MapLanguageName(n.Language),
+                                Token = token,
+                            }
+                        }
+                    });
+                }
+            }
+
+            double totalDur = Math.Max(0.01, PhraseDurationSec);
+            var dto = new ExplicitScoreDto {
+                StartSeconds = 0.0,
+                VisibleBeginSeconds = 0.0,
+                VisibleEndSeconds = totalDur,
+                Notes = explicitNotes,
+            };
+
+            return JsonSerializer.Serialize(dto, new JsonSerializerOptions {
+                WriteIndented = false,
+            });
+        }
+
+        private static string MapLanguageName(string code) {
+            return (code ?? "en").ToLowerInvariant() switch {
+                "ja" => "japanese",
+                "zh" => "mandarin",
+                "ko" => "korean",
+                "pt" => "portuguese",
+                "es" => "spanish",
+                _ => "english",
+            };
+        }
+
+        private static string SanitizeToken(string? raw) {
+            if (string.IsNullOrWhiteSpace(raw)) {
+                return string.Empty;
+            }
+            string s = raw.Trim();
+            int colon = s.IndexOf(':');
+            if (colon > 0 && colon < s.Length - 1) {
+                string prefix = s.Substring(0, colon).ToLowerInvariant();
+                if (prefix is "ja" or "en" or "zh" or "ko" or "pt" or "es") {
+                    s = s.Substring(colon + 1);
+                }
+            }
+            return s.Replace(" ", string.Empty).Replace("\t", string.Empty);
+        }
     }
 
     public static class SynthVScoreBuilder {
