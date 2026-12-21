@@ -11,7 +11,7 @@ namespace OpenUtauMobile.Services
     public sealed record BuiltinSingerInstaller(string Id, string DisplayName, string? SingerType,
         ImmutableArray<string> Extensions)
     {
-        /// <summary>Vogen 和 SynthV (.svpk/.sfpk) 使用专用安装路径，其余入口使用编码向导。</summary>
+        /// <summary>Vogen 和 SynthV (.svpk/.sfpk/.dnni) 使用专用安装路径，其余入口使用编码向导。</summary>
         public bool IsArchive => SingerType != null;
     }
 
@@ -27,7 +27,7 @@ namespace OpenUtauMobile.Services
             new("builtin:vogen", "Vogen", null, [".vogeon"]),
             new("builtin:neutrino", "NEUTRINO", "neutrino", [".zip", ".rar", ".uar"]),
             new("builtin:synthv", "SynthV", "synthv", [".zip", ".rar", ".uar"]),
-            new("builtin:synthv-pkg", "SynthV (.svpk/.sfpk)", null, [".svpk", ".sfpk"]),
+            new("builtin:synthv-pkg", "SynthV (.svpk/.sfpk/.dnni)", null, [".svpk", ".sfpk", ".dnni"]),
         ];
 
         /// <summary>沿用桌面解包规则，通过会话暂存与文件变更记录提供取消和回滚。</summary>
