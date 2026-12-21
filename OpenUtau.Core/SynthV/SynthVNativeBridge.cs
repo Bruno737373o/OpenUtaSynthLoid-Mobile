@@ -14,6 +14,9 @@ namespace OpenUtau.Core.SynthV {
         private static extern IntPtr rvx_last_error();
 
         [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        private static extern int rvx_install_bank(string sourcePath);
+
+        [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         private static extern int rvx_load_voice(string bankDir);
 
         [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
@@ -34,6 +37,29 @@ namespace OpenUtau.Core.SynthV {
                     _available = false;
                 }
                 return _available.Value;
+            }
+        }
+
+        public static bool TryInstallBank(string sourcePath, out string error) {
+            error = string.Empty;
+            if (!IsAvailable || string.IsNullOrWhiteSpace(sourcePath)) {
+                return false;
+            }
+
+            try {
+                if (rvx_install_bank(sourcePath) != 0) {
+                    error = ReadLastError();
+                    Log.Warning($"SynthV native install failed: {error}");
+                    return false;
+                }
+                return true;
+            } catch (EntryPointNotFoundException) {
+                // Versão antiga do librynthvx.so sem rvx_install_bank — usa fallback em C#.
+                return false;
+            } catch (Exception e) {
+                error = e.Message;
+                Log.Warning(e, "SynthV native install threw an exception.");
+                return false;
             }
         }
 
