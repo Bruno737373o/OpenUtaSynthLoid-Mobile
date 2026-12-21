@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
@@ -11,6 +11,7 @@ using OpenUtau.Classic;
 using OpenUtau.Core;
 using OpenUtau.Core.Ustx;
 using OpenUtau.Core.Render;
+using OpenUtau.Core.SynthV;
 using OpenUtau.Core.Vogen;
 using OpenUtauMobile.Plugin.Abstractions;
 using Serilog;
@@ -100,7 +101,10 @@ namespace OpenUtauMobile.Services.SingerPlugins
                 SingerPluginSnapshot registry = SingerPluginService.Registry.Snapshot;
                 ImmutableArray<SingerRoot> roots = SingerPluginRuntime.Roots();
                 List<USinger> found = scanBuiltins
-                    ? await Task.Run(() => ClassicSingerLoader.FindAllSingers().Concat(VogenSingerLoader.FindAllSingers()).ToList(), cancellationToken)
+                    ? await Task.Run(() => ClassicSingerLoader.FindAllSingers()
+                        .Concat(VogenSingerLoader.FindAllSingers())
+                        .Concat(SynthVSingerLoader.FindAllSingers())
+                        .ToList(), cancellationToken)
                     : await Dispatcher.UIThread.InvokeAsync(() => SingerManager.Inst.Singers.Values
                         .Where(singer => !providerInstances.TryGetValue(singer, out _)).ToList());
                 if (scanBuiltins) owned.AddRange(found);
