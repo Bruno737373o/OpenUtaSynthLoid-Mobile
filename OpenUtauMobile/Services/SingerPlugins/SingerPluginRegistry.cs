@@ -110,6 +110,7 @@ namespace OpenUtauMobile.Services.SingerPlugins
                 new("builtin:diffsinger", USingerType.DiffSinger, "DiffSinger", [Renderers.DIFFSINGER], Renderers.DIFFSINGER),
                 new("builtin:voicevox", USingerType.Voicevox, "VOICEVOX", [Renderers.VOICEVOX], Renderers.VOICEVOX),
                 new("builtin:neutrino", USingerType.Neutrino, "NEUTRINO", [Renderers.NEUTRINO], Renderers.NEUTRINO),
+                new("builtin:synthv", USingerType.SynthV, "SynthV", [Renderers.SYNTHV], Renderers.SYNTHV),
             ];
             RegisteredSingerType[] types = descriptors.Select(descriptor => new RegisteredSingerType("opum.builtin", descriptor)).ToArray();
             return new(
