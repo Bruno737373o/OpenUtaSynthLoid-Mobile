@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -65,6 +66,28 @@ namespace OpenUtauMobile.Services
                 {
                     await CopyAsync(source, Path.Combine(payload, Path.GetFileName(source)), token);
                 }
+                else if (installer.Id == "builtin:synthv-pkg")
+                {
+                    string fileName = Path.GetFileName(source);
+                    string ext = Path.GetExtension(source).ToLowerInvariant();
+                    string folderName = Path.GetFileNameWithoutExtension(source);
+                    if (string.IsNullOrWhiteSpace(folderName))
+                    {
+                        folderName = "SynthVBank";
+                    }
+                    string bankDir = Path.Combine(payload, folderName);
+                    Directory.CreateDirectory(bankDir);
+
+                    if (ext == ".sfpk")
+                    {
+                        await ExtractSynthVFlatPackageAsync(source, bankDir, fileName, token);
+                    }
+                    else
+                    {
+                        await CopyAsync(source, Path.Combine(bankDir, fileName), token);
+                        progress.Report((70, fileName));
+                    }
+                }
                 else
                 {
                     throw new InvalidOperationException("未知的内置安装器。");
@@ -74,7 +97,7 @@ namespace OpenUtauMobile.Services
                 {
                     try
                     {
-                        await PublishAsync(installer.IsArchive, token);
+                        await PublishAsync(installer.IsArchive || installer.Id == "builtin:synthv-pkg", token);
                         token.ThrowIfCancellationRequested();
                         await ServiceHub.FlushFileSystemAsync();
                         token.ThrowIfCancellationRequested();
@@ -112,6 +135,39 @@ namespace OpenUtauMobile.Services
                     foreach (string file in cachedFiles) File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
                     Directory.Delete(workspace, true);
                 }
+            }
+        }
+
+        private async Task ExtractSynthVFlatPackageAsync(string source, string bankDir, string fallbackName, CancellationToken token)
+        {
+            try
+            {
+                using ZipArchive archive = ZipFile.OpenRead(source);
+                int total = Math.Max(1, archive.Entries.Count);
+                int done = 0;
+                foreach (ZipArchiveEntry entry in archive.Entries)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string entryPath = entry.FullName.Replace('\\', '/');
+                    if (string.IsNullOrEmpty(entryPath) || entryPath.EndsWith('/'))
+                    {
+                        done++;
+                        continue;
+                    }
+                    string destination = Resolve(bankDir, entryPath);
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    await using Stream input = entry.Open();
+                    await using FileStream output = new(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+                    await input.CopyToAsync(output, token);
+                    done++;
+                    progress.Report((done * 70d / total, entryPath));
+                }
+            }
+            catch (InvalidDataException)
+            {
+                // Se não for um ZIP válido, copia o .sfpk bruto para a pasta do banco.
+                await CopyAsync(source, Path.Combine(bankDir, fallbackName), token);
+                progress.Report((70, fallbackName));
             }
         }
 
