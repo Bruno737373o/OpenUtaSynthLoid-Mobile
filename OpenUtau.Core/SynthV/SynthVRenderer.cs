@@ -30,7 +30,8 @@ namespace OpenUtau.Core.SynthV {
             Progress progress,
             int trackNo,
             CancellationTokenSource cancellation,
-            bool isPreRender = false) {
+            bool isPreRender = false,
+            RenderPhraseEvents? renderEvents = null) {
             return Task.Run(() => {
                 var result = Layout(phrase);
                 int sampleCount = Math.Max(0, (int)Math.Ceiling(result.estimatedLengthMs * 44.1));
