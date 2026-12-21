@@ -75,7 +75,9 @@ jobs:
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > signing.keystore
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > signing.keystore
+          fi
 
       # 核心构建步骤
       - name: Publish Android ${{ matrix.arch }}
@@ -85,6 +87,17 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          SIGNING_ARGS=(-p:AndroidKeyStore=false)
+          if [ -f "${{ github.workspace }}/signing.keystore" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            SIGNING_ARGS=(
+              -p:AndroidKeyStore=true
+              "-p:AndroidSigningKeyStore=${{ github.workspace }}/signing.keystore"
+              "-p:AndroidSigningStorePass=$KEYSTORE_PASSWORD"
+              "-p:AndroidSigningKeyAlias=$KEY_ALIAS"
+              "-p:AndroidSigningKeyPass=$KEY_PASSWORD"
+            )
+          fi
+
           dotnet publish \
             OpenUtauMobile.Android/OpenUtauMobile.Android.csproj \
             -c Release \
@@ -96,11 +109,7 @@ jobs:
             -p:SourceCommit=${{ github.sha }} \
             -p:ActionRunId=${{ github.run_id }} \
             -p:AndroidPackageFormat=apk \
-            -p:AndroidKeyStore=true \
-            -p:AndroidSigningKeyStore="${{ github.workspace }}/signing.keystore" \
-            -p:AndroidSigningStorePass="$KEYSTORE_PASSWORD" \
-            -p:AndroidSigningKeyAlias="$KEY_ALIAS" \
-            -p:AndroidSigningKeyPass="$KEY_PASSWORD"
+            "${SIGNING_ARGS[@]}"
 
       - name: Prepare Android Artifact
         shell: bash
