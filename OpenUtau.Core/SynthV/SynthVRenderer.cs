@@ -30,15 +30,21 @@ namespace OpenUtau.Core.SynthV {
             Progress progress,
             int trackNo,
             CancellationTokenSource cancellation,
-            bool isPreRender = false) {
+            bool isPreRender = false,
+            RenderPhraseEvents? renderEvents = null) {
             return Task.Run(() => {
                 var result = Layout(phrase);
                 int sampleCount = Math.Max(0, (int)Math.Ceiling(result.estimatedLengthMs * 44.1));
 
                 var bank = (phrase.singer as SynthVSinger)?.BankInfo;
                 var score = SynthVScoreBuilder.Build(phrase);
-                var frames = SynthVRuntime.BuildFrames(bank, score);
-                result.samples = SynthVVocoder.Synthesize(frames, sampleCount);
+
+                if (bank != null && SynthVNativeBridge.TryRenderPhrase(bank.Directory, score.ToJson(), out var nativeSamples)) {
+                    result.samples = nativeSamples;
+                } else {
+                    var frames = SynthVRuntime.BuildFrames(bank, score);
+                    result.samples = SynthVVocoder.Synthesize(frames, sampleCount);
+                }
 
                 Renderers.ApplyDynamics(phrase, result);
                 return result;
