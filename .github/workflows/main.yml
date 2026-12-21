@@ -22,6 +22,18 @@ jobs:
         with:
           dotnet-version: "9.0.x"
 
+      - name: Fixar SDK .NET 9 no global.json
+        run: |
+          cat << 'EOF' > global.json
+          {
+            "sdk": {
+              "version": "9.0.100",
+              "rollForward": "latestFeature"
+            }
+          }
+          EOF
+          dotnet --version
+
       - name: Instalar workload MAUI Android
         run: dotnet workload install maui-android
 
@@ -30,6 +42,8 @@ jobs:
           dotnet publish OpenUtauMobile/OpenUtauMobile.csproj \
             -f net9.0-android \
             -c Release \
+            -p:TargetFrameworks=net9.0-android \
+            -p:CheckEolWorkloads=false \
             -p:AndroidPackageFormat=apk \
             -p:RuntimeIdentifier=android-arm64 \
             -p:AndroidKeyStore=false
