@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <OutputType>Exe</OutputType>
         <TargetFramework>net11.0-android37.0</TargetFramework>
@@ -46,6 +46,11 @@
     <ItemGroup>
         <AndroidLibrary Include="$(PkgMicrosoft_ML_OnnxRuntime)/runtimes/android/native/onnxruntime.aar"
                         Bind="false"/>
+    </ItemGroup>
+
+    <!-- Biblioteca nativa do motor SynthV (rynthvx-android) -->
+    <ItemGroup Condition="Exists('libs\arm64-v8a\librynthvx.so')">
+        <AndroidNativeLibrary Include="libs\arm64-v8a\librynthvx.so" Abi="arm64-v8a" />
     </ItemGroup>
 
     <!-- 完整保留 .NET 基础框架的类型和成员，供动态插件调用。 -->
