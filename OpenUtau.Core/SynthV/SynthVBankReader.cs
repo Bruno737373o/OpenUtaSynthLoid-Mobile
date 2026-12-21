@@ -44,7 +44,7 @@ namespace OpenUtau.Core.SynthV {
             var files = Directory.EnumerateFiles(bankDir, "*.*", SearchOption.AllDirectories)
                 .Where(f => {
                     var ext = Path.GetExtension(f).ToLowerInvariant();
-                    return ext == ".dnni" || ext == ".nofs" || ext == ".svpk";
+                    return ext == ".dnni" || ext == ".nofs" || ext == ".svpk" || ext == ".sfpk";
                 })
                 .ToList();
 
@@ -74,7 +74,8 @@ namespace OpenUtau.Core.SynthV {
             var family = SynthVFamily.Unknown;
             if (files.Any(f => f.EndsWith(".dnni", StringComparison.OrdinalIgnoreCase))) {
                 family = SynthVFamily.R3Ai2;
-            } else if (files.Any(f => f.EndsWith(".nofs", StringComparison.OrdinalIgnoreCase))) {
+            } else if (files.Any(f => f.EndsWith(".nofs", StringComparison.OrdinalIgnoreCase)
+                || f.EndsWith(".sfpk", StringComparison.OrdinalIgnoreCase))) {
                 family = SynthVFamily.R2StdOrAi;
             } else {
                 family = SynthVFamily.R1Std;
