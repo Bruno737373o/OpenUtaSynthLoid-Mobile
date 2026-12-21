@@ -17,7 +17,7 @@ namespace OpenUtau.Core.SynthV {
         public override string OtherInfo => $"{BankInfo.Family} | {BankInfo.ValidatedFiles.Count} validated model(s) | {BankInfo.NofsRecordCount} NOFS record(s)";
         public override IList<string> Errors => new List<string>();
         public override IList<USubbank> Subbanks => new List<USubbank>();
-        public override string DefaultPhonemizer => "OpenUtau.Core.DefaultPhonemizer";
+        public override string DefaultPhonemizer => "OpenUtau.Core.SynthV.SynthVAutoLanguagePhonemizer";
 
         public SynthVSinger(SynthVBankInfo bankInfo) {
             BankInfo = bankInfo;
