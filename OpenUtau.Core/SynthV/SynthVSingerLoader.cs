@@ -14,6 +14,10 @@ namespace OpenUtau.Core.SynthV {
                 foreach (var root in GetSearchRoots()) {
                     var banks = SynthVBankReader.ScanDirectory(root);
                     foreach (var bank in banks) {
+                        // Pula pastas-contêiner do RynthVX para não virar uma "voz" chamada "R2 AI".
+                        if (bank.Name is "R2 AI" or "R2 AI Flat" or "R3 AI 2" or "Instruments") {
+                            continue;
+                        }
                         string fullPath = Path.GetFullPath(bank.Directory);
                         if (seenDirs.Add(fullPath)) {
                             singers.Add(new SynthVSinger(bank));
@@ -38,21 +42,28 @@ namespace OpenUtau.Core.SynthV {
                 roots.Add(PathManager.Inst.SingersInstallPath);
             }
 
+            var bases = new List<string>();
             string? xdgConfig = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
             if (!string.IsNullOrWhiteSpace(xdgConfig)) {
-                roots.Add(Path.Combine(xdgConfig, "RynthV", "Library", "Voices"));
+                bases.Add(xdgConfig);
             }
-
             string? home = Environment.GetEnvironmentVariable("HOME");
             if (!string.IsNullOrWhiteSpace(home)) {
-                roots.Add(Path.Combine(home, ".config", "RynthV", "Library", "Voices"));
-                roots.Add(Path.Combine(home, "config", "RynthV", "Library", "Voices"));
+                bases.Add(Path.Combine(home, ".config"));
+                bases.Add(Path.Combine(home, "config"));
             }
-
             string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (!string.IsNullOrWhiteSpace(localData)) {
-                roots.Add(Path.Combine(localData, "RynthV", "Library", "Voices"));
-                roots.Add(Path.Combine(localData, "config", "RynthV", "Library", "Voices"));
+                bases.Add(localData);
+                bases.Add(Path.Combine(localData, "config"));
+            }
+
+            foreach (var b in bases) {
+                string voices = Path.Combine(b, "RynthV", "Library", "Voices");
+                roots.Add(Path.Combine(voices, "R2 AI"));
+                roots.Add(Path.Combine(voices, "R2 AI Flat"));
+                roots.Add(Path.Combine(voices, "R3 AI 2"));
+                roots.Add(voices);
             }
 
             return roots.Distinct(StringComparer.Ordinal);
