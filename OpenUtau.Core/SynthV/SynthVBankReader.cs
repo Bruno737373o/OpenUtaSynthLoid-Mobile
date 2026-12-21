@@ -16,6 +16,8 @@ namespace OpenUtau.Core.SynthV {
         public string Name { get; set; } = string.Empty;
         public SynthVFamily Family { get; set; } = SynthVFamily.Unknown;
         public List<string> ModelFiles { get; set; } = new List<string>();
+        public List<string> ValidatedFiles { get; set; } = new List<string>();
+        public int NofsRecordCount { get; set; }
     }
 
     public static class SynthVBankReader {
@@ -50,6 +52,25 @@ namespace OpenUtau.Core.SynthV {
                 return null;
             }
 
+            var validated = new List<string>();
+            int nofsRecords = 0;
+
+            foreach (var file in files) {
+                try {
+                    string ext = Path.GetExtension(file).ToLowerInvariant();
+                    if (ext == ".nofs") {
+                        using var archive = NofsArchive.Open(file);
+                        nofsRecords += archive.Records.Count;
+                        validated.Add(file);
+                    } else if (ext == ".dnni") {
+                        _ = DnniHeader.Read(file);
+                        validated.Add(file);
+                    }
+                } catch {
+                    // Arquivo corrompido ou versão de formato ainda não suportada.
+                }
+            }
+
             var family = SynthVFamily.Unknown;
             if (files.Any(f => f.EndsWith(".dnni", StringComparison.OrdinalIgnoreCase))) {
                 family = SynthVFamily.R3Ai2;
@@ -64,6 +85,8 @@ namespace OpenUtau.Core.SynthV {
                 Name = Path.GetFileName(bankDir),
                 Family = family,
                 ModelFiles = files,
+                ValidatedFiles = validated,
+                NofsRecordCount = nofsRecords,
             };
         }
     }
