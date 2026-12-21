@@ -26,7 +26,7 @@ on:
       release_signing:
         description: 使用 Android 发布签名密钥库，PR 验证使用调试签名
         type: boolean
-        default: true
+        default: false
     secrets:
       ANDROID_KEYSTORE_BASE64:
         required: false
@@ -76,7 +76,7 @@ jobs:
       action_run_id: ${{ inputs.action_run_id }}
       arch: ${{ matrix.arch }}
       rid: ${{ matrix.rid }}
-      release_signing: ${{ inputs.release_signing }}
+      release_signing: false
       version_lyrics: ${{ inputs.version_lyrics }}
     secrets: inherit
 
