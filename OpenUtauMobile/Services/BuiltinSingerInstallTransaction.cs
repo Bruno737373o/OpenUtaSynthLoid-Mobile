@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using OpenUtau.Classic;
 using OpenUtau.Core;
-using OpenUtau.Core.SynthV;
 using OpenUtauMobile.Helpers;
 using OpenUtauMobile.Services.SingerPlugins;
 
@@ -71,15 +70,6 @@ namespace OpenUtauMobile.Services
                 {
                     string fileName = Path.GetFileName(source);
 
-                    // Tenta primeiro o instalador nativo do librynthvx.so (suporta .sfpk, .svpk e .dnni).
-                    if (SynthVNativeBridge.TryInstallBank(source, out _))
-                    {
-                        await ServiceHub.FlushFileSystemAsync();
-                        progress.Report((100, fileName));
-                        return;
-                    }
-
-                    // Fallback em C# caso o .so ainda não tenha rvx_install_bank ou retorne erro.
                     string ext = Path.GetExtension(source).ToLowerInvariant();
                     string folderName = Path.GetFileNameWithoutExtension(source);
                     if (string.IsNullOrWhiteSpace(folderName))
