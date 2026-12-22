@@ -1,72 +1,62 @@
+// Target: C# / .NET 10 — scans the singers directory for SynthV 2 voicebanks (voice.json).
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using OpenUtau.Core.Ustx;
+using OpenUtau.Core.Util;
 using Serilog;
 
 namespace OpenUtau.Core.SynthV {
+
     public static class SynthVSingerLoader {
-        public static IEnumerable<USinger> FindAllSingers() {
-            var singers = new List<USinger>();
-            var seenDirs = new HashSet<string>(StringComparer.Ordinal);
-            try {
-                foreach (var root in GetSearchRoots()) {
-                    var banks = SynthVBankReader.ScanDirectory(root);
-                    foreach (var bank in banks) {
-                        // Pula pastas-contêiner do RynthVX para não virar uma "voz" chamada "R2 AI".
-                        if (bank.Name is "R2 AI" or "R2 AI Flat" or "R3 AI 2" or "Instruments") {
-                            continue;
-                        }
-                        string fullPath = Path.GetFullPath(bank.Directory);
-                        if (seenDirs.Add(fullPath)) {
-                            singers.Add(new SynthVSinger(bank));
-                        }
-                    }
+
+        private const string VoiceManifest = "voice.json";
+
+        /// <summary>
+        /// Enumerate every SynthV 2 voicebank found under <see cref="PathManager.SingersPath"/>.
+        /// A voicebank is any directory (up to two levels deep) that contains voice.json at its root.
+        /// </summary>
+        public static IEnumerable<SynthVSinger> FindAllSingers() {
+            var root = PathManager.Inst.SingersPath;
+            if (!Directory.Exists(root)) yield break;
+
+            // Top-level directories: singers/VoiceName/voice.json
+            foreach (var dir in SafeEnumDirs(root)) {
+                if (IsVoiceBank(dir)) {
+                    var singer = TryLoad(dir);
+                    if (singer != null) yield return singer;
+                    continue;
                 }
-            } catch (Exception e) {
-                Log.Error(e, "Failed to scan SynthV voicebanks.");
+                // One level deeper: singers/vendor/VoiceName/voice.json
+                foreach (var sub in SafeEnumDirs(dir)) {
+                    if (!IsVoiceBank(sub)) continue;
+                    var singer = TryLoad(sub);
+                    if (singer != null) yield return singer;
+                }
             }
-            return singers;
         }
 
-        private static IEnumerable<string> GetSearchRoots() {
-            var roots = new List<string>();
-            if (PathManager.Inst.SingersPaths != null) {
-                roots.AddRange(PathManager.Inst.SingersPaths.Where(p => !string.IsNullOrWhiteSpace(p)));
-            }
-            if (!string.IsNullOrWhiteSpace(PathManager.Inst.SingersPath)) {
-                roots.Add(PathManager.Inst.SingersPath);
-            }
-            if (!string.IsNullOrWhiteSpace(PathManager.Inst.SingersInstallPath)) {
-                roots.Add(PathManager.Inst.SingersInstallPath);
-            }
+        // ── private ───────────────────────────────────────────────────────────
 
-            var bases = new List<string>();
-            string? xdgConfig = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-            if (!string.IsNullOrWhiteSpace(xdgConfig)) {
-                bases.Add(xdgConfig);
-            }
-            string? home = Environment.GetEnvironmentVariable("HOME");
-            if (!string.IsNullOrWhiteSpace(home)) {
-                bases.Add(Path.Combine(home, ".config"));
-                bases.Add(Path.Combine(home, "config"));
-            }
-            string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (!string.IsNullOrWhiteSpace(localData)) {
-                bases.Add(localData);
-                bases.Add(Path.Combine(localData, "config"));
-            }
+        private static bool IsVoiceBank(string dir) =>
+            File.Exists(Path.Combine(dir, VoiceManifest));
 
-            foreach (var b in bases) {
-                string voices = Path.Combine(b, "RynthV", "Library", "Voices");
-                roots.Add(Path.Combine(voices, "R2 AI"));
-                roots.Add(Path.Combine(voices, "R2 AI Flat"));
-                roots.Add(Path.Combine(voices, "R3 AI 2"));
-                roots.Add(voices);
+        private static SynthVSinger? TryLoad(string dir) {
+            try {
+                return new SynthVSinger(dir);
+            } catch (Exception e) {
+                Log.Error(e, $"SynthVSingerLoader: failed to construct singer from {dir}");
+                return null;
             }
+        }
 
-            return roots.Distinct(StringComparer.Ordinal);
+        private static IEnumerable<string> SafeEnumDirs(string path) {
+            try {
+                return Directory.EnumerateDirectories(path);
+            } catch (Exception e) {
+                Log.Warning(e, $"SynthVSingerLoader: cannot enumerate {path}");
+                return Enumerable.Empty<string>();
+            }
         }
     }
 }
