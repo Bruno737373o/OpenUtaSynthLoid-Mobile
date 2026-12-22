@@ -112,15 +112,15 @@ jobs:
           echo "BuildTimestamp=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
           echo "BuildMachine=${RUNNER_OS} / $(uname -srm)" >> "$GITHUB_ENV"
 
-      - name: Baixar librynthvx.so
+      - name: Baixar libopensv_native.so
         if: inputs.rid == 'android-arm64'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p OpenUtauMobile.Android/libs/arm64-v8a
-          curl -fL "https://github.com/Bruno737373o/rynthvx-android/releases/download/1.0/librynthvx.so" \
-            -o OpenUtauMobile.Android/libs/arm64-v8a/librynthvx.so
-          ls -lh OpenUtauMobile.Android/libs/arm64-v8a/librynthvx.so
+          curl -fL "https://github.com/Bruno737373o/rynthvx-android/releases/download/1.0/libopensv_native.so" \
+            -o OpenUtauMobile.Android/libs/arm64-v8a/libopensv_native.so
+          ls -lh OpenUtauMobile.Android/libs/arm64-v8a/libopensv_native.so
 
       - name: 解码 Android 签名密钥库
         if: inputs.release_signing
