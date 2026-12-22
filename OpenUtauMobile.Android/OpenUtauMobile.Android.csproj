@@ -50,6 +50,11 @@
         <AndroidNativeLibrary Include="libs\arm64-v8a\libvocaloid6.so" Abi="arm64-v8a" />
     </ItemGroup>
 
+    <!-- Biblioteca nativa do OpenSV+ (OpenFlat) -->
+    <ItemGroup Condition="Exists('libs\arm64-v8a\libopensv_native.so')">
+        <AndroidNativeLibrary Include="libs\arm64-v8a\libopensv_native.so" Abi="arm64-v8a" />
+    </ItemGroup>
+
     <Target Name="PreserveAndroidBaseFrameworkAssemblies" BeforeTargets="PrepareForILLink"
             DependsOnTargets="ResolveReferences" Condition="'$(PublishTrimmed)' == 'true'">
         <ItemGroup>
