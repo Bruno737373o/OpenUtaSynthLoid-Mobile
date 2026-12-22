@@ -193,27 +193,31 @@ namespace OpenUtau.Core.Ustx {
                 parts.AddRange(voiceParts);
                 voiceParts = null;
             }
-            if (waveParts != null) {
-                parts.AddRange(waveParts);
-                waveParts = null;
-            }
-            foreach (var part in parts) {
-                part.AfterLoad(this, tracks[part.trackNo]);
-            }
-            ExpressionGraph.ExpressionGraphProgram.LogProblems(this);
-        }
+    [Flags] public enum USingerType { Classic = 0x1, Enunu = 0x2, Vogen = 0x4, DiffSinger = 0x5, Voicevox = 0x6, Neutrino = 0x7, SynthV = 0x8, Vocaloid = 0x9 }
 
-        public void Validate(ValidateOptions options) {
-            if (!options.SkipTiming) {
-                timeSignatures.Sort((lhs, rhs) => lhs.barPosition.CompareTo(rhs.barPosition));
-                tempos.Sort((lhs, rhs) => lhs.position.CompareTo(rhs.position));
-                timeAxis.BuildSegments(this);
-            }
-            if (options.Part == null) {
-                foreach (var track in tracks) {
-                    track.Validate(options, this);
-                }
-            }
+    public static class SingerTypeUtils {
+        public static Dictionary<USingerType?, string> SingerTypeNames = new Dictionary<USingerType?, string>(){
+            {USingerType.Classic, "utau"},
+            {USingerType.Enunu, "enunu"},
+            {USingerType.DiffSinger, "diffsinger"},
+            {USingerType.Voicevox, "voicevox"},
+            {USingerType.Neutrino, "neutrino"},
+            {USingerType.SynthV, "synthv"},
+            {USingerType.Vocaloid, "vocaloid"},
+        };
+
+        public static Dictionary<string, USingerType> SingerTypeFromName = new Dictionary<string, USingerType>(){
+            {"utau", USingerType.Classic},
+            {"enunu", USingerType.Enunu},
+            {"diffsinger", USingerType.DiffSinger},
+            {"voicevox", USingerType.Voicevox},
+            {"neutrino", USingerType.Neutrino},
+            {"synthv", USingerType.SynthV},
+            {"vocaloid", USingerType.Vocaloid},
+        };
+
+    }
+
             foreach (var part in parts) {
                 if (options.Part == null || options.Part == part) {
                     part.Validate(options, this, tracks[part.trackNo]);
