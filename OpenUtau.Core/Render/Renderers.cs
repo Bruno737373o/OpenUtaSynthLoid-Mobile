@@ -30,6 +30,7 @@ namespace OpenUtau.Core.Render {
         public const string VOICEVOX = "VOICEVOX";
         public const string NEUTRINO = "NEUTRINO";
         public const string SYNTHV = "SYNTHV";
+        public const string VOCALOID = "VOCALOID";
 
         static readonly string[] classicRenderers = new[] { WORLDLINE_R, WORLDLINE_R11, WORLDLINE_R2, CLASSIC };
         static readonly string[] enunuRenderers = new[] { ENUNU };
@@ -38,6 +39,7 @@ namespace OpenUtau.Core.Render {
         static readonly string[] voicevoxRenderers = new[] { VOICEVOX };
         static readonly string[] neutrinoRenderers = new[] { NEUTRINO };
         static readonly string[] synthVRenderers = new[] { SYNTHV };
+        static readonly string[] vocaloidRenderers = new[] { VOCALOID };
         static readonly string[] noRenderers = new string[0];
         static readonly HashSet<string> builtinRendererNames = new HashSet<string> {
             CLASSIC,
@@ -50,6 +52,7 @@ namespace OpenUtau.Core.Render {
             VOICEVOX,
             NEUTRINO,
             SYNTHV,
+            VOCALOID,
         };
 
         sealed class RendererFactory {
@@ -97,6 +100,8 @@ namespace OpenUtau.Core.Render {
                     return neutrinoRenderers;
                 case USingerType.SynthV:
                     return synthVRenderers;
+                case USingerType.Vocaloid:
+                    return vocaloidRenderers;
                 default:
                     return noRenderers;
             }
@@ -149,6 +154,8 @@ namespace OpenUtau.Core.Render {
                 return new Neutrino.NeutrinoRenderer();
             } else if (renderer == SYNTHV) {
                 return new SynthV.SynthVRenderer();
+            } else if (renderer == VOCALOID) {
+                return new Vocaloid.VocaloidRenderer();
             }
             return TryCreateExternalRenderer(renderer);
         }
@@ -275,10 +282,6 @@ namespace OpenUtau.Core.Render {
             }
         }
 
-        // One instance per renderer id. Renderers are stateless or globally
-        // serialized (the static lockObj fields), so sharing an instance across
-        // tracks is behaviourally identical to today while an undo/redo that
-        // toggles the renderer no longer re-creates the pipeline object.
         static readonly ConcurrentDictionary<string, IRenderer> rendererCache =
             new ConcurrentDictionary<string, IRenderer>();
 
