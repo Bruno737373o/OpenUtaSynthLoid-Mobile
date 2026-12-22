@@ -1,10 +1,13 @@
 using System;
 using OpenUtau.Api;
+using OpenUtau.Core.Ustx;
 
 namespace OpenUtau.Core.Vocaloid {
     [Phonemizer("Vocaloid Auto Phonemizer", "V4/V6 AUTO", language: "MULTILANG")]
     public sealed class VocaloidPhonemizer : Phonemizer {
         private string _lastLang = "en";
+
+        public override void SetSinger(USinger singer) { }
 
         public override Result Process(Note[] notes, Note? prev, Note? next, Note? prevNeighbour, Note? nextNeighbour, Note[] prevNeighbours) {
             var note = notes[0];
