@@ -1,349 +1,228 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.IO;
 using System.Linq;
-using System.Text;
-using OpenUtau.Classic;
 using OpenUtau.Core.Util;
+using SharpCompress;
+using YamlDotNet.Serialization;
 
 namespace OpenUtau.Core.Ustx {
-    public class UOto : INotifyPropertyChanged {
-        public string Alias { get; private set; }
-        public string Phonetic { get; private set; }
-        public string Set { get; private set; }
-        public USubbank[] Subbanks { get; private set; }
-        public string Color { get => Subbanks == null ? string.Empty : string.Join(", ", Subbanks.Select(x => string.IsNullOrWhiteSpace(x.Color) ? "(main)" : x.Color)); }
-        public string Prefix { get => Subbanks?.First()?.Prefix ?? string.Empty; }
-        public string Suffix { get => Subbanks?.First()?.Suffix ?? string.Empty; }
-        public string File { get; private set; }
-        public string DisplayFile { get; private set; }
-        public double Offset {
-            get => offset;
-            set {
-                offset = Math.Max(0, Math.Round(value, 3));
-                NotifyPropertyChanged(nameof(Offset));
-            }
+    public class UTempo {
+        public int position;
+        public double bpm;
+
+        public UTempo() { }
+        public UTempo(int position, double bpm) {
+            this.position = position;
+            this.bpm = bpm;
         }
-        public double Consonant {
-            get => consonant;
-            set {
-                consonant = Math.Max(0, Math.Round(value, 3));
-                NotifyPropertyChanged(nameof(Consonant));
-            }
-        }
-        public double Cutoff {
-            get => cutoff;
-            set {
-                cutoff = Math.Round(value, 3);
-                NotifyPropertyChanged(nameof(Cutoff));
-            }
-        }
-        public double Preutter {
-            get => preutter;
-            set {
-                preutter = Math.Max(0, Math.Round(value, 3));
-                NotifyPropertyChanged(nameof(Preutter));
-            }
-        }
-        public double Overlap {
-            get => overlap;
-            set {
-                overlap = Math.Round(value, 3);
-                NotifyPropertyChanged(nameof(Overlap));
-            }
-        }
-        public OtoFrq? Frq { get; set; }
-        public List<string> SearchTerms { get; private set; }
-
-        public event PropertyChangedEventHandler PropertyChanged;
-
-        private Oto oto;
-        private double offset;
-        private double consonant;
-        private double cutoff;
-        private double preutter;
-        private double overlap;
-
-        public UOto() { }
-
-        public UOto(Oto oto, UOtoSet set, USubbank[] subbanks) {
-            this.oto = oto;
-            Alias = oto.Alias;
-            Phonetic = oto.Phonetic;
-            Set = set.Name;
-            Subbanks = subbanks;
-            if (!string.IsNullOrEmpty(oto.Wav)) {
-                File = Path.Combine(set.Location, oto.Wav);
-            } else {
-                File = string.Empty;
-            }
-            DisplayFile = oto?.Wav;
-            Offset = oto.Offset;
-            Consonant = oto.Consonant;
-            Cutoff = oto.Cutoff;
-            Preutter = oto.Preutter;
-            Overlap = oto.Overlap;
-
-            SearchTerms = new List<string>();
-        }
-
-        public static UOto OfDummy(string alias) => new UOto() {
-            Alias = alias,
-            Phonetic = alias,
-        };
-
-        public bool IsColorMatch(string color) {
-            if (Subbanks.Any(s => s.Color == color)) return true;
-            return false;
-        }
-
-        public void WriteBack() {
-            oto.Offset = offset;
-            oto.Consonant = consonant;
-            oto.Cutoff = cutoff;
-            oto.Preutter = preutter;
-            oto.Overlap = overlap;
-        }
-
-        private void NotifyPropertyChanged(string propertyName = "") {
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
-        }
-
-        public override string ToString() => Alias;
+        public override string ToString() => $"{bpm}@{position}";
     }
 
-    public class UOtoSet {
-        public string Name => otoSet.Name;
-        public readonly string Location;
+    public class UTimeSignature {
+        public int barPosition;
+        public int beatPerBar;
+        public int beatUnit;
 
-        private readonly OtoSet otoSet;
-
-        public UOtoSet(OtoSet otoSet, string singersPath) {
-            this.otoSet = otoSet;
-            if (!string.IsNullOrEmpty(otoSet.File)) {
-                Location = Path.Combine(singersPath, Path.GetDirectoryName(otoSet.File));
-            } else {
-                Location = string.Empty;
-            }
+        public UTimeSignature() { }
+        public UTimeSignature(int barPosition, int beatPerBar, int beatUnit) {
+            this.barPosition = barPosition;
+            this.beatPerBar = beatPerBar;
+            this.beatUnit = beatUnit;
         }
-
-        public override string ToString() => Name;
+        public override string ToString() => $"{beatPerBar}/{beatUnit}@bar{barPosition}";
     }
 
-    public class USubbank {
-        public string Color {
-            get => subbank.Color;
-            set => subbank.Color = value;
-        }
-        public string Prefix {
-            get => subbank.Prefix;
-            set => subbank.Prefix = value;
-        }
-        public string Suffix {
-            get => subbank.Suffix;
-            set => subbank.Suffix = value;
-        }
-        public string ToneRangesString {
-            get => toneRangesString;
-            set {
-                subbank.ToneRanges = value.Split(',', StringSplitOptions.RemoveEmptyEntries);
-                toneRangesString = value;
-            }
-        }
+    public class UProject {
+        public string name = "New Project";
+        public string comment = string.Empty;
+        public string outputDir = "Vocal";
+        public string cacheDir = "UCache";
+        [YamlMember(SerializeAs = typeof(string))]
+        public Version ustxVersion;
+        [YamlIgnore] public int resolution => 480;
 
-        public readonly SortedSet<int> toneSet;
-        public readonly Subbank subbank;
+        [Obsolete("Since ustx v0.6")] public double bpm = 120;
+        [Obsolete("Since ustx v0.6")] public int beatPerBar = 4;
+        [Obsolete("Since ustx v0.6")] public int beatUnit = 4;
 
-        private string toneRangesString;
-
-        public USubbank(Subbank subbank) {
-            this.subbank = subbank;
-            toneSet = new SortedSet<int>();
-            if (subbank.ToneRanges != null) {
-                toneRangesString = string.Join(',', subbank.ToneRanges);
-                foreach (var range in subbank.ToneRanges) {
-                    AddToneRange(range, toneSet);
-                }
-            } else {
-                toneRangesString = string.Empty;
-            }
-        }
-
-        private static void AddToneRange(string range, SortedSet<int> set) {
-            var parts = range.Split('-');
-            if (parts.Length == 1) {
-                int tone = MusicMath.NameToTone(parts[0]);
-                if (tone > 0) {
-                    set.Add(tone);
-                }
-            } else if (parts.Length == 2) {
-                int start = MusicMath.NameToTone(parts[0]);
-                int end = MusicMath.NameToTone(parts[1]);
-                if (start > 0 && end > 0) {
-                    for (int i = start; i <= end; ++i) {
-                        set.Add(i);
-                    }
-                }
-            }
-        }
-
-        public override string ToString() {
-            return $"color:{Color}, suffix:{Suffix}";
-        }
-    }
-
-    [Flags] public enum USingerType { Classic = 0x1, Enunu = 0x2, Vogen = 0x4, DiffSinger = 0x5, Voicevox = 0x6, Neutrino = 0x7, SynthV = 0x8, Vocaloid = 0x9 }
-
-    public static class SingerTypeUtils {
-        public static Dictionary<USingerType?, string> SingerTypeNames = new Dictionary<USingerType?, string>(){
-            {USingerType.Classic, "utau"},
-            {USingerType.Enunu, "enunu"},
-            {USingerType.DiffSinger, "diffsinger"},
-            {USingerType.Voicevox, "voicevox"},
-            {USingerType.Neutrino, "neutrino"},
-            {USingerType.SynthV, "synthv"},
-            {USingerType.Vocaloid, "vocaloid"},
-        };
-
-        public static Dictionary<string, USingerType> SingerTypeFromName = new Dictionary<string, USingerType>(){
-            {"utau", USingerType.Classic},
-            {"enunu", USingerType.Enunu},
-            {"diffsinger", USingerType.DiffSinger},
-            {"voicevox", USingerType.Voicevox},
-            {"neutrino", USingerType.Neutrino},
-            {"synthv", USingerType.SynthV},
-            {"vocaloid", USingerType.Vocaloid},
-        };
-
-    }
-
-    public class USinger : INotifyPropertyChanged, IEquatable<USinger> {
-        protected static readonly List<UOto> emptyOtos = new List<UOto>();
-
-        public virtual string Id { get; }
-        public virtual string Name => name;
-        public virtual Dictionary<string, string> LocalizedNames { get; }
-        public virtual IList<string> SearchTerms => Array.Empty<string>();
-        public virtual USingerType SingerType { get; }
-        public virtual string BasePath { get; }
-        public virtual string Author { get; }
-        public virtual string Voice { get; }
-        public virtual string Location { get; }
-        public virtual string Web { get; }
-        public virtual string Version { get; }
-        public virtual string OtherInfo { get; }
-        public virtual IList<string> Errors { get; }
-        public virtual string Avatar { get; }
-        public virtual byte[] AvatarData { get; }
-        public virtual string Portrait { get; }
-        public virtual float PortraitOpacity { get; }
-        public virtual int PortraitHeight { get; }
-        public virtual string Sample { get; }
-        public virtual string DefaultPhonemizer { get; }
-        public virtual Encoding TextFileEncoding => Encoding.UTF8;
-        public virtual IList<USubbank> Subbanks { get; }
-        public virtual IList<UOto> Otos => emptyOtos;
-
-        public bool Found => found;
-        public bool Loaded => found && loaded;
-        public bool OtoDirty {
-            get => otoDirty;
-            set {
-                otoDirty = value;
-                NotifyPropertyChanged(nameof(OtoDirty));
-            }
-        }
-        public bool IsFavourite {
-            get => Preferences.Default.FavoriteSingers.Contains(Id);
-            set {
-                if (value) {
-                    if (!Preferences.Default.FavoriteSingers.Contains(Id)) {
-                        Preferences.Default.FavoriteSingers.Add(Id);
-                    }
-                } else {
-                    Preferences.Default.FavoriteSingers.Remove(Id);
-                }
-                Preferences.Save();
-            }
-        }
-
-        public event PropertyChangedEventHandler PropertyChanged;
-
-        protected bool found;
-        protected bool loaded;
-        protected bool otoDirty;
-
-        private string name;
-
-        public string LocalizedName {
-            get {
-                if (LocalizedNames == null) {
-                    return Found ? Name : $"[Missing] {Name}";
-                }
-                string language = Preferences.Default.SortingOrder;
-                if (language == null) {
-                    language = Preferences.Default.Language;
-                }
-                if (string.IsNullOrEmpty(language)) { // InvariantCulture
-                    return Found ? Name : $"[Missing] {Name}";
-                }
-                if (LocalizedNames.TryGetValue(language, out var localizedName)) {
-                    return Found ? localizedName : $"[Missing] {localizedName}";
-                } else {
-                    return Found ? Name : $"[Missing] {Name}";
-                }
-            }
-        }
-
-        public virtual void EnsureLoaded() { }
-        public virtual void Reload() { }
-        public virtual void Save() { }
-        public virtual bool TryGetOto(string phoneme, out UOto oto) {
-            oto = default;
-            return false;
-        }
-        public virtual bool TryGetMappedOto(string phoneme, int tone, out UOto oto) {
-            return TryGetOto(phoneme, out oto);
-        }
-        public virtual bool TryGetMappedOto(string phoneme, int tone, string color, out UOto oto) {
-            return TryGetOto(phoneme, out oto);
-        }
-
-        public virtual Dictionary<string, UOto> GetSuggestions(string text, bool isAlias) { return new Dictionary<string, UOto>(); }
-        public virtual byte[] LoadPortrait() => null;
-        public virtual byte[] LoadSample() => null;
-        public override string ToString() => LocalizedName;
-        public bool Equals(USinger other) {
-            // Tentative: Since only the singer's Id is recorded in ustx and preferences, singers with the same Id are considered identical.
-            // Singer with the same directory name in different locations may be identical.
-            if (other != null && other.Id == this.Id) {
-                return true;
-            } else {
-                return false;
-            }
-        }
-        public override int GetHashCode() => Id.GetHashCode();
-
-        public static USinger CreateMissing(string name) {
-            return new USinger() {
-                found = false,
-                loaded = false,
-                name = name,
-            };
-        }
-
-        private void NotifyPropertyChanged(string propertyName = "") {
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
-        }
+        public Dictionary<string, UExpressionDescriptor> expressions = new Dictionary<string, UExpressionDescriptor>();
+        public string[] expSelectors = new string[] { Format.Ustx.DYN, Format.Ustx.PITD, Format.Ustx.CLR, Format.Ustx.ENG, Format.Ustx.VEL, Format.Ustx.VOL, Format.Ustx.ATK, Format.Ustx.DEC, Format.Ustx.GEN, Format.Ustx.BRE };
+        public int expPrimary = 0;
+        public int expSecondary = 1;
+        /// <summary>The expression graph library; null when the project has none.</summary>
+        public List<ExpressionGraph.UExpressionGraph>? expressionGraphs;
+        /// <summary>The default graph id for each renderer; tracks can override it.</summary>
+        public Dictionary<string, string>? defaultExpressionGraphs;
+        public int key = 0;//Music key of the project, 0 = C, 1 = C#, 2 = D, ..., 11 = B
+        public List<UTimeSignature> timeSignatures;
+        public List<UTempo> tempos;
+        public List<UTrack> tracks;
+        [YamlIgnore] public List<UPart> parts;
+        [YamlIgnore] public bool SoloTrackExist { get => tracks.Any(t => t.Solo); }
 
         /// <summary>
-        /// Some types of singers store their data in memory when rendering.
-        /// This method is called when the singer is no longer used.
-        /// Note:
-        /// - the voicebank may be used again even after this method is called.
-        /// - this method may be called even when the singer has not been used
+        /// Transient field used for serialization.
         /// </summary>
-        public virtual void FreeMemory() { }
+        public List<UVoicePart>? voiceParts;
+        /// <summary>
+        /// Transient field used for serialization.
+        /// </summary>
+        public List<UWavePart>? waveParts;
+
+        [YamlIgnore] public string FilePath { get; set; } = string.Empty;
+        [YamlIgnore] public bool Saved { get; set; } = false;
+        [YamlIgnore] public int EndTick => parts.Count == 0 ? 0 : parts.Max(p => p.End);
+
+        [YamlIgnore] public readonly TimeAxis timeAxis = new TimeAxis();
+
+        public UProject() {
+            timeSignatures = new List<UTimeSignature> { new UTimeSignature(0, 4, 4) };
+            tempos = new List<UTempo> { new UTempo(0, 120) };
+            tracks = new List<UTrack>() { new UTrack("Track1") };
+            parts = new List<UPart>();
+            timeAxis.BuildSegments(this);
+        }
+
+        public void RegisterExpression(UExpressionDescriptor descriptor) {
+            if (!expressions.ContainsKey(descriptor.abbr)) {
+                expressions.Add(descriptor.abbr, descriptor);
+            }
+        }
+
+        public void MargeExpression(string oldAbbr, string newAbbr) {
+            if (parts != null && parts.Count > 0) {
+                foreach (UVoicePart p in parts.Where(p => p is UVoicePart).OfType<UVoicePart>()) {
+                    foreach (var n in p.notes) {
+                        ConvertNoteExp(n, tracks[p.trackNo]);
+                    }
+                }
+            } else if (voiceParts != null && voiceParts.Count > 0) {
+                foreach (var p in voiceParts) {
+                    foreach (var n in p.notes) {
+                        ConvertNoteExp(n, tracks[p.trackNo]);
+                    }
+                }
+            }
+            expressions.Remove(oldAbbr);
+
+            void ConvertNoteExp(UNote note, UTrack track) {
+                if (note.phonemeExpressions.Any(e => e.abbr == oldAbbr)) {
+                    var toRemove = new List<UExpression>();
+                    foreach (var oldExp in note.phonemeExpressions.Where(e => e.abbr == oldAbbr)) {
+                        if (!note.phonemeExpressions.Any(newExp => newExp.abbr == newAbbr && newExp.index == oldExp.index)) {
+                            // When there is only old exp, convert it to new exp
+                            oldExp.abbr = newAbbr;
+                            if (track.TryGetExpDescriptor(this, newAbbr, out var descriptor)) {
+                                oldExp.descriptor = descriptor;
+                            }
+                        } else {
+                            // When both old and new exp exist, remove the old one
+                            toRemove.Add(oldExp);
+                        }
+                    }
+                    toRemove.ForEach(exp => note.phonemeExpressions.Remove(exp));
+                }
+            }
+        }
+
+        public UNote CreateNote() {
+            UNote note = UNote.Create();
+            int start = NotePresets.Default.DefaultPortamento.PortamentoStart;
+            int length = NotePresets.Default.DefaultPortamento.PortamentoLength;
+            var shape = NotePresets.Default.DefaultPitchShape;
+            note.pitch.AddPoint(new PitchPoint(start, 0, shape));
+            note.pitch.AddPoint(new PitchPoint(start + length, 0, shape));
+            return note;
+        }
+
+        public UNote CreateNote(int noteNum, int posTick, int durTick) {
+            var note = CreateNote();
+            note.tone = noteNum;
+            note.position = posTick;
+            note.duration = durTick;
+            return note;
+        }
+
+        public void BeforeSave() {
+            foreach (var track in tracks) {
+                track.BeforeSave();
+            }
+            foreach (var part in parts) {
+                part.BeforeSave(this, tracks[part.trackNo]);
+            }
+            voiceParts = parts
+                .Where(part => part is UVoicePart)
+                .OfType<UVoicePart>()
+                .OrderBy(part => part.trackNo)
+                .ThenBy(part => part.position)
+                .ToList();
+            waveParts = parts
+                .Where(part => part is UWavePart)
+                .OfType<UWavePart>()
+                .OrderBy(part => part.trackNo)
+                .ThenBy(part => part.position)
+                .ToList();
+        }
+
+        public UProject CloneAsTemplate() {
+            var project = new UProject() {
+                ustxVersion = ustxVersion,
+            };
+            foreach (var kv in expressions) {
+                project.expressions.Add(kv.Key, kv.Value.Clone());
+            }
+            // The graph library and each renderer's default go along; track overrides don't, as the
+            // template's tracks are new.
+            project.expressionGraphs = expressionGraphs?.Select(g => g.Clone()).ToList();
+            project.defaultExpressionGraphs = defaultExpressionGraphs == null
+                ? null
+                : new Dictionary<string, string>(defaultExpressionGraphs);
+            return project;
+        }
+
+        public void AfterSave() {
+            voiceParts = null;
+            waveParts = null;
+        }
+
+        public void AfterLoad() {
+            foreach (var track in tracks) {
+                track.AfterLoad(this);
+            }
+            if (voiceParts != null) {
+                parts.AddRange(voiceParts);
+                voiceParts = null;
+            }
+            if (waveParts != null) {
+                parts.AddRange(waveParts);
+                waveParts = null;
+            }
+            foreach (var part in parts) {
+                part.AfterLoad(this, tracks[part.trackNo]);
+            }
+            ExpressionGraph.ExpressionGraphProgram.LogProblems(this);
+        }
+
+        public void Validate(ValidateOptions options) {
+            if (!options.SkipTiming) {
+                timeSignatures.Sort((lhs, rhs) => lhs.barPosition.CompareTo(rhs.barPosition));
+                tempos.Sort((lhs, rhs) => lhs.position.CompareTo(rhs.position));
+                timeAxis.BuildSegments(this);
+            }
+            if (options.Part == null) {
+                foreach (var track in tracks) {
+                    track.Validate(options, this);
+                }
+            }
+            foreach (var part in parts) {
+                if (options.Part == null || options.Part == part) {
+                    part.Validate(options, this, tracks[part.trackNo]);
+                }
+            }
+        }
+
+        public void ValidateFull() {
+            Validate(new ValidateOptions());
+        }
     }
 }
