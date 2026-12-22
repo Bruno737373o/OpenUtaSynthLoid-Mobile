@@ -12,16 +12,15 @@ using OpenUtau.Core;
 using OpenUtau.Core.Ustx;
 using OpenUtau.Core.Render;
 using OpenUtau.Core.SynthV;
+using OpenUtau.Core.Vocaloid;
 using OpenUtau.Core.Vogen;
 using OpenUtauMobile.Plugin.Abstractions;
 using Serilog;
 
 namespace OpenUtauMobile.Services.SingerPlugins
 {
-    /// <summary>保留提供方归属的发现候选，用于卸载及安装定位。</summary>
     public sealed record SingerCandidate(string ProviderId, USinger Singer);
 
-    /// <summary>串行发现、合并和发布歌手；工程引用更新后才释放被替换实例。</summary>
     public sealed class SingerDiscoveryService : ICmdSubscriber
     {
         public static SingerDiscoveryService Instance { get; } = new();
@@ -31,16 +30,11 @@ namespace OpenUtauMobile.Services.SingerPlugins
         private long legacyGeneration;
         private int pendingRefreshes;
         private readonly ConditionalWeakTable<USinger, object> providerInstances = new();
-        /// <summary>保留目录按 ID 合并前的歌手，供操作、卸载及安装定位使用。</summary>
         internal ImmutableArray<SingerCandidate> Candidates => candidates;
-        /// <summary>仅在最终目录和工程引用都已更新后触发。</summary>
         public event Action? Changed;
-        /// <summary>是否有正在执行或等待目录锁的扫描。</summary>
         internal bool IsRefreshing => Volatile.Read(ref pendingRefreshes) > 0;
-        /// <summary>扫描忙碌状态变化时在 UI 线程通知。</summary>
         internal event Action? RefreshStateChanged;
 
-        /// <summary>在 Core 初始化后接入旧通知；新调用方直接等待 RefreshAsync。</summary>
         public void Initialize()
         {
             if (subscribed) return;
@@ -48,7 +42,6 @@ namespace OpenUtauMobile.Services.SingerPlugins
             DocManager.Inst.AddSubscriber(this);
         }
 
-        /// <summary>目录维护与扫描互斥，无论维护成功与否都重新发布目录。</summary>
         internal async Task MaintainAsync(Func<Task> operation)
         {
             await gate.WaitAsync();
@@ -60,7 +53,6 @@ namespace OpenUtauMobile.Services.SingerPlugins
             }
         }
 
-        /// <summary>提交期间阻止扫描看见尚未发布完整的目标卷暂存内容。</summary>
         internal async Task<T> WithCatalogLockAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken)
         {
             await gate.WaitAsync(cancellationToken);
@@ -68,10 +60,8 @@ namespace OpenUtauMobile.Services.SingerPlugins
             finally { gate.Release(); }
         }
 
-        /// <summary>安装提交后在后台重扫，扫描独立于安装会话。</summary>
         internal void RequestRefresh() => _ = RefreshAndLogAsync(scanBuiltins: true);
 
-        /// <summary>刷新歌手目录，从请求排队到结束都记录扫描状态。</summary>
         public async Task RefreshAsync(CancellationToken cancellationToken = default, bool scanBuiltins = true)
         {
             if (Interlocked.Increment(ref pendingRefreshes) == 1)
@@ -87,7 +77,6 @@ namespace OpenUtauMobile.Services.SingerPlugins
             }
         }
 
-        /// <summary>扫描不修改公共目录，所有变更在 UI 线程一次性发布。</summary>
         private async Task RefreshCoreAsync(CancellationToken cancellationToken, bool scanBuiltins)
         {
             await gate.WaitAsync(cancellationToken);
@@ -104,6 +93,7 @@ namespace OpenUtauMobile.Services.SingerPlugins
                     ? await Task.Run(() => ClassicSingerLoader.FindAllSingers()
                         .Concat(VogenSingerLoader.FindAllSingers())
                         .Concat(SynthVSingerLoader.FindAllSingers())
+                        .Concat(VocaloidSingerLoader.FindAllSingers())
                         .ToList(), cancellationToken)
                     : await Dispatcher.UIThread.InvokeAsync(() => SingerManager.Inst.Singers.Values
                         .Where(singer => !providerInstances.TryGetValue(singer, out _)).ToList());
@@ -164,7 +154,6 @@ namespace OpenUtauMobile.Services.SingerPlugins
             }
             finally
             {
-                // 取消或失败时也释放新实例，但不能触碰仍在公共目录里的旧实例。
                 HashSet<USinger> retained = await Dispatcher.UIThread.InvokeAsync(() =>
                     SingerManager.Inst.Singers.Values.ToHashSet<USinger>(ReferenceEqualityComparer.Instance));
                 foreach (USinger singer in offered)
@@ -187,7 +176,6 @@ namespace OpenUtauMobile.Services.SingerPlugins
             catch { return false; }
         }
 
-        /// <summary>合并按 ID 保留首个，重复项沿用现有警告通知。</summary>
         private void Publish(List<USinger> found, List<SingerCandidate> entries, bool refreshLegacy)
         {
             USinger[] old = SingerManager.Inst.Singers.Values.ToArray();
@@ -203,7 +191,6 @@ namespace OpenUtauMobile.Services.SingerPlugins
                 ExternalSingerPluginService.RefreshSingers();
                 next = SingerManager.Inst.Singers.ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
             }
-            // 插件程序集错误由启动错误通知展示，不能伪装成不可用歌手占据管理列表。
             foreach (UTrack track in DocManager.Inst.Project.tracks)
             {
                 string? id = track.Singer?.Id ?? track.singer;
@@ -242,7 +229,6 @@ namespace OpenUtauMobile.Services.SingerPlugins
             }
         }
 
-        /// <summary>记录后台目录刷新失败。</summary>
         private async Task RefreshAndLogAsync(bool scanBuiltins)
         {
             try { await RefreshAsync(scanBuiltins: scanBuiltins); }
