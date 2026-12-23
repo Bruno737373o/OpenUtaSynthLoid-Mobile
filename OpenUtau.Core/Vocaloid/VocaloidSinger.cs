@@ -1,22 +1,145 @@
+// USinger implementation for Vocaloid 4 and Vocaloid 6 voicebanks.
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using OpenUtau.Core.SynthV;
 using OpenUtau.Core.Ustx;
 
 namespace OpenUtau.Core.Vocaloid {
     public sealed class VocaloidSinger : USinger {
-        public VocaloidBankInfo BankInfo { get; }
+        private static readonly List<USubbank> EmptySubbanks = new();
+        private readonly List<string> errors = new();
+        private byte[]? avatarData;
+        private string? avatarPath;
+        private string? portraitPath;
 
-        public override string Id => $"vocaloid:{BankInfo.Name}";
+        public VocaloidBankInfo BankInfo { get; private set; }
+
+        public override string Id => $"vocaloid:{BankInfo.Directory}";
         public override string Name => BankInfo.Name;
         public override USingerType SingerType => USingerType.Vocaloid;
         public override string BasePath => BankInfo.Directory;
         public override string Location => BankInfo.Directory;
-        public override string Author => BankInfo.Family == VocaloidBankFamily.Vocaloid6 ? "Vocaloid 6" : "Vocaloid 4";
-        public override string DefaultPhonemizer => "OpenUtau.Core.Vocaloid.VocaloidPhonemizer";
+        public override string Author => BankInfo.Vendor;
+        public override string Version => BankInfo.Version;
+        public override string OtherInfo => BuildOtherInfo();
+        public override IList<string> Errors => errors;
+        public override IList<USubbank> Subbanks => EmptySubbanks;
+        public override string Avatar => avatarPath;
+        public override byte[] AvatarData => avatarData;
+        public override string Portrait => portraitPath;
+        public override float PortraitOpacity => 1f;
+        public override string DefaultPhonemizer => typeof(VocaloidPhonemizer).FullName!;
+
+        public string DefaultLanguage => BankInfo.Language;
+        public VocaloidBankFamily Family => BankInfo.Family;
+
+        // Cached native handle owned by VocaloidRenderer, released on FreeMemory().
+        internal IntPtr NativeHandle { get; set; } = IntPtr.Zero;
+        internal IVocaloidNativeBackend? NativeBackend { get; set; }
+        internal object HandleLock { get; } = new object();
 
         public VocaloidSinger(VocaloidBankInfo bankInfo) {
             BankInfo = bankInfo ?? throw new ArgumentNullException(nameof(bankInfo));
+            found = Directory.Exists(bankInfo.Directory);
+            Reload();
+        }
+
+        // Vocaloid voicebanks do not use UTAU oto.ini; return dummy oto so host renders every note.
+        public override bool TryGetOto(string phoneme, out UOto oto) {
+            oto = UOto.OfDummy(phoneme);
+            return true;
+        }
+
+        public override void EnsureLoaded() {
+            if (loaded) return;
+            Reload();
+        }
+
+        public override void Reload() {
+            errors.Clear();
+            avatarData = null;
+            avatarPath = null;
+            portraitPath = null;
+
+            if (!Directory.Exists(BankInfo.Directory)) {
+                found = false;
+                loaded = false;
+                errors.Add($"Vocaloid bank directory not found: {BankInfo.Directory}");
+                return;
+            }
+
+            if (VocaloidBankReader.InspectBankDirectory(BankInfo.Directory) is { } refreshed) {
+                BankInfo = refreshed;
+            }
+
+            TryLoadImages();
             found = true;
             loaded = true;
+        }
+
+        public override byte[] LoadPortrait() {
+            return string.IsNullOrEmpty(portraitPath) || !File.Exists(portraitPath)
+                ? null
+                : File.ReadAllBytes(portraitPath);
+        }
+
+        public override void FreeMemory() {
+            lock (HandleLock) {
+                if (NativeHandle != IntPtr.Zero) {
+                    (NativeBackend ?? PInvokeVocaloidBackend.Instance).CloseVoice(BankInfo.Family, NativeHandle);
+                    NativeHandle = IntPtr.Zero;
+                    NativeBackend = null;
+                }
+            }
+        }
+
+        private string BuildOtherInfo() {
+            string engineLabel = BankInfo.Family == VocaloidBankFamily.Vocaloid6 ? "VOCALOID6 (AI/ONNX)" : "VOCALOID4 (Concatenative)";
+            var lines = new List<string> {
+                $"Engine: {engineLabel}",
+                $"Language: {BankInfo.Language}",
+            };
+            if (BankInfo.SupportedLanguages.Count > 0) {
+                lines.Add($"Supported Languages: {string.Join(", ", BankInfo.SupportedLanguages)}");
+            }
+            if (BankInfo.Speakers.Count > 0) {
+                lines.Add($"Speakers: {string.Join(", ", BankInfo.Speakers)}");
+            }
+            lines.Add(BankInfo.LikelyProtected
+                ? "Assets: Proprietary container detected (requires open WAV/ONNX models for clean-room mobile synthesis)"
+                : (BankInfo.HasOpenOnnx ? "Assets: Open ONNX/WAV ready" : "Assets: Open WAV ready"));
+            return string.Join("\n", lines);
+        }
+
+        private void TryLoadImages() {
+            var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try {
+                foreach (string path in Directory.EnumerateFiles(BankInfo.Directory)) {
+                    string name = Path.GetFileName(path);
+                    if (!string.IsNullOrEmpty(name)) files[name] = path;
+                }
+            } catch {
+                return;
+            }
+
+            foreach (string candidate in SynthVImageFiles.AvatarFileNames.Concat(new[] { "avatar.png", "avatar.jpg", "avatar.bmp" })) {
+                if (!files.TryGetValue(candidate, out string? path)) continue;
+                try {
+                    avatarData = File.ReadAllBytes(path);
+                    avatarPath = path;
+                    break;
+                } catch { /* non-fatal */ }
+            }
+
+            foreach (string candidate in SynthVImageFiles.PortraitFileNames) {
+                if (!files.TryGetValue(candidate, out string? path)) continue;
+                if (File.Exists(path)) {
+                    portraitPath = path;
+                    break;
+                }
+            }
         }
     }
 }

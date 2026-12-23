@@ -8,10 +8,15 @@ using Serilog;
 namespace OpenUtau.Core.Vocaloid {
     public static class VocaloidSingerLoader {
         public static IEnumerable<USinger> FindAllSingers() {
+            return FindAllSingersInRoots(GetSearchRoots());
+        }
+
+        public static IEnumerable<USinger> FindAllSingersInRoots(IEnumerable<string> roots) {
             var singers = new List<USinger>();
-            var seenDirs = new HashSet<string>(StringComparer.Ordinal);
+            var seenDirs = new HashSet<string>(
+                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             try {
-                foreach (var root in GetSearchRoots()) {
+                foreach (var root in roots) {
                     foreach (var bank in VocaloidBankReader.ScanDirectory(root)) {
                         string fullPath = Path.GetFullPath(bank.Directory);
                         if (seenDirs.Add(fullPath)) {
@@ -36,7 +41,7 @@ namespace OpenUtau.Core.Vocaloid {
             if (!string.IsNullOrWhiteSpace(PathManager.Inst.SingersInstallPath)) {
                 roots.Add(PathManager.Inst.SingersInstallPath);
             }
-            return roots.Distinct(StringComparer.Ordinal);
+            return roots.Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         }
     }
 }

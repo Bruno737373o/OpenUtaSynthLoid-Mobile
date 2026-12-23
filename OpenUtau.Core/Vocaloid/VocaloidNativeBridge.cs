@@ -1,78 +1,220 @@
+// Native bridge for libvocaloid4.so (Vocaloid 4) and libvocaloid6.so (Vocaloid 6).
+// Exposes the full C ABI including voice handle lifecycle, rendering, phonemization, and speaker listing,
+// behind an injectable IVocaloidNativeBackend interface for deterministic unit testing.
 using System;
 using System.Runtime.InteropServices;
 using Serilog;
 
 namespace OpenUtau.Core.Vocaloid {
-    public static class VocaloidNativeBridge {
+
+    public interface IVocaloidNativeBackend {
+        bool IsAvailable(VocaloidBankFamily family);
+        IntPtr OpenVoice(VocaloidBankFamily family, string bankDir, out string error);
+        void CloseVoice(VocaloidBankFamily family, IntPtr handle);
+        bool TryRender(VocaloidBankFamily family, IntPtr handle, string scoreJson, out float[] samples, out string error);
+        string? Phonemize(VocaloidBankFamily family, IntPtr handle, string lyric);
+        string? GetSpeakersJson(VocaloidBankFamily family, IntPtr handle);
+    }
+
+    internal sealed class PInvokeVocaloidBackend : IVocaloidNativeBackend {
+        public static PInvokeVocaloidBackend Instance { get; } = new();
+
         private const string LibV4 = "vocaloid4";
         private const string LibV6 = "vocaloid6";
 
-        private static bool? _v4Available;
-        private static bool? _v6Available;
+        private bool? v4Available;
+        private bool? v6Available;
 
-        // ── libvocaloid4.so ───────────────────────────────────────────────
+        // ── libvocaloid4.so ───────────────────────────────────────────────────
         [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl)]
         private static extern uint v4_abi_version();
 
         [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr v4_last_error();
 
-        [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-        private static extern IntPtr v4_voice_open(string bankDir);
+        [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr v4_voice_open([MarshalAs(UnmanagedType.LPUTF8Str)] string bankDir);
 
         [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl)]
         private static extern void v4_voice_close(IntPtr handle);
 
-        [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-        private static extern IntPtr v4_render(IntPtr handle, string scoreJson, out nuint outLen);
+        [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr v4_render(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string scoreJson, out nuint outLen);
 
         [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl)]
         private static extern void v4_free_buffer(IntPtr ptr, nuint len);
 
-        // ── libvocaloid6.so ───────────────────────────────────────────────
+        [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr v4_phonemize(
+            IntPtr handle,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string lyric,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? language);
+
+        [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr v4_speakers(IntPtr handle);
+
+        [DllImport(LibV4, CallingConvention = CallingConvention.Cdecl)]
+        private static extern void v4_free_string(IntPtr ptr);
+
+        // ── libvocaloid6.so ───────────────────────────────────────────────────
         [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl)]
         private static extern uint v6_abi_version();
 
         [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr v6_last_error();
 
-        [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-        private static extern IntPtr v6_voice_open(string bankDir);
+        [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr v6_voice_open([MarshalAs(UnmanagedType.LPUTF8Str)] string bankDir);
 
         [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl)]
         private static extern void v6_voice_close(IntPtr handle);
 
-        [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-        private static extern IntPtr v6_render(IntPtr handle, string scoreJson, out nuint outLen);
+        [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr v6_render(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string scoreJson, out nuint outLen);
 
         [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl)]
         private static extern void v6_free_buffer(IntPtr ptr, nuint len);
 
-        public static bool IsV4Available {
-            get {
-                if (_v4Available.HasValue) return _v4Available.Value;
+        [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr v6_phonemize(
+            IntPtr handle,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string lyric,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? language);
+
+        [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr v6_speakers(IntPtr handle);
+
+        [DllImport(LibV6, CallingConvention = CallingConvention.Cdecl)]
+        private static extern void v6_free_string(IntPtr ptr);
+
+        public bool IsAvailable(VocaloidBankFamily family) {
+            if (family == VocaloidBankFamily.Vocaloid6) {
+                if (v6Available.HasValue) return v6Available.Value;
                 try {
-                    _v4Available = v4_abi_version() == 1;
+                    v6Available = v6_abi_version() >= 1;
+                } catch (Exception e) {
+                    Log.Warning(e, "Native libvocaloid6.so not available.");
+                    v6Available = false;
+                }
+                return v6Available.Value;
+            } else {
+                if (v4Available.HasValue) return v4Available.Value;
+                try {
+                    v4Available = v4_abi_version() >= 1;
                 } catch (Exception e) {
                     Log.Warning(e, "Native libvocaloid4.so not available.");
-                    _v4Available = false;
+                    v4Available = false;
                 }
-                return _v4Available.Value;
+                return v4Available.Value;
             }
         }
 
-        public static bool IsV6Available {
-            get {
-                if (_v6Available.HasValue) return _v6Available.Value;
-                try {
-                    _v6Available = v6_abi_version() == 1;
-                } catch (Exception e) {
-                    Log.Warning(e, "Native libvocaloid6.so not available.");
-                    _v6Available = false;
+        public IntPtr OpenVoice(VocaloidBankFamily family, string bankDir, out string error) {
+            error = string.Empty;
+            if (!IsAvailable(family) || string.IsNullOrWhiteSpace(bankDir)) {
+                error = $"Native {(family == VocaloidBankFamily.Vocaloid6 ? "libvocaloid6.so" : "libvocaloid4.so")} unavailable or invalid bank directory.";
+                return IntPtr.Zero;
+            }
+            try {
+                IntPtr handle = family == VocaloidBankFamily.Vocaloid6
+                    ? v6_voice_open(bankDir)
+                    : v4_voice_open(bankDir);
+                if (handle == IntPtr.Zero) {
+                    error = ReadString(family == VocaloidBankFamily.Vocaloid6 ? v6_last_error() : v4_last_error());
                 }
-                return _v6Available.Value;
+                return handle;
+            } catch (Exception e) {
+                error = e.Message;
+                return IntPtr.Zero;
             }
         }
+
+        public void CloseVoice(VocaloidBankFamily family, IntPtr handle) {
+            if (handle == IntPtr.Zero) return;
+            try {
+                if (family == VocaloidBankFamily.Vocaloid6) v6_voice_close(handle);
+                else v4_voice_close(handle);
+            } catch (Exception e) {
+                Log.Warning(e, "VocaloidNativeBridge: close failed for {Family}", family);
+            }
+        }
+
+        public bool TryRender(VocaloidBankFamily family, IntPtr handle, string scoreJson, out float[] samples, out string error) {
+            samples = Array.Empty<float>();
+            error = string.Empty;
+            if (handle == IntPtr.Zero || string.IsNullOrWhiteSpace(scoreJson)) {
+                error = "Invalid Vocaloid voice handle or score JSON.";
+                return false;
+            }
+            try {
+                IntPtr ptr = family == VocaloidBankFamily.Vocaloid6
+                    ? v6_render(handle, scoreJson, out nuint len)
+                    : v4_render(handle, scoreJson, out len);
+                if (ptr == IntPtr.Zero || len == 0) {
+                    error = ReadString(family == VocaloidBankFamily.Vocaloid6 ? v6_last_error() : v4_last_error());
+                    return false;
+                }
+                try {
+                    int count = checked((int)len);
+                    samples = new float[count];
+                    Marshal.Copy(ptr, samples, 0, count);
+                    return true;
+                } finally {
+                    if (family == VocaloidBankFamily.Vocaloid6) v6_free_buffer(ptr, len);
+                    else v4_free_buffer(ptr, len);
+                }
+            } catch (Exception e) {
+                error = e.Message;
+                return false;
+            }
+        }
+
+        public string? Phonemize(VocaloidBankFamily family, IntPtr handle, string lyric) =>
+            Phonemize(family, handle, lyric, null);
+
+        public string? Phonemize(VocaloidBankFamily family, IntPtr handle, string lyric, string? language) {
+            if (handle == IntPtr.Zero || string.IsNullOrWhiteSpace(lyric)) return null;
+            try {
+                IntPtr ptr = family == VocaloidBankFamily.Vocaloid6
+                    ? v6_phonemize(handle, lyric, language)
+                    : v4_phonemize(handle, lyric, language);
+                if (ptr == IntPtr.Zero) return null;
+                try {
+                    return ReadString(ptr);
+                } finally {
+                    if (family == VocaloidBankFamily.Vocaloid6) v6_free_string(ptr);
+                    else v4_free_string(ptr);
+                }
+            } catch {
+                return null;
+            }
+        }
+
+        public string? GetSpeakersJson(VocaloidBankFamily family, IntPtr handle) {
+            if (handle == IntPtr.Zero) return null;
+            try {
+                IntPtr ptr = family == VocaloidBankFamily.Vocaloid6
+                    ? v6_speakers(handle)
+                    : v4_speakers(handle);
+                if (ptr == IntPtr.Zero) return null;
+                try {
+                    return ReadString(ptr);
+                } finally {
+                    if (family == VocaloidBankFamily.Vocaloid6) v6_free_string(ptr);
+                    else v4_free_string(ptr);
+                }
+            } catch {
+                return null;
+            }
+        }
+
+        private static string ReadString(IntPtr ptr) =>
+            ptr == IntPtr.Zero ? string.Empty : Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
+    }
+
+    public static class VocaloidNativeBridge {
+        public static bool IsV4Available => PInvokeVocaloidBackend.Instance.IsAvailable(VocaloidBankFamily.Vocaloid4);
+        public static bool IsV6Available => PInvokeVocaloidBackend.Instance.IsAvailable(VocaloidBankFamily.Vocaloid6);
 
         public static bool TryRenderPhrase(
             VocaloidBankFamily family,
@@ -80,84 +222,17 @@ namespace OpenUtau.Core.Vocaloid {
             string scoreJson,
             out float[] samples,
             out string error) {
-            return family == VocaloidBankFamily.Vocaloid6
-                ? TryRenderV6(bankDir, scoreJson, out samples, out error)
-                : TryRenderV4(bankDir, scoreJson, out samples, out error);
-        }
-
-        private static bool TryRenderV4(string bankDir, string scoreJson, out float[] samples, out string error) {
             samples = Array.Empty<float>();
-            error = string.Empty;
-            if (!IsV4Available || string.IsNullOrWhiteSpace(bankDir) || string.IsNullOrWhiteSpace(scoreJson)) {
-                error = "Native libvocaloid4.so unavailable or invalid arguments.";
+            var backend = PInvokeVocaloidBackend.Instance;
+            IntPtr handle = backend.OpenVoice(family, bankDir, out error);
+            if (handle == IntPtr.Zero) {
                 return false;
             }
-
-            IntPtr handle = IntPtr.Zero;
             try {
-                handle = v4_voice_open(bankDir);
-                if (handle == IntPtr.Zero) {
-                    error = ReadString(v4_last_error());
-                    return false;
-                }
-                IntPtr ptr = v4_render(handle, scoreJson, out nuint len);
-                if (ptr == IntPtr.Zero || len == 0) {
-                    error = ReadString(v4_last_error());
-                    return false;
-                }
-                try {
-                    int count = checked((int)len);
-                    samples = new float[count];
-                    Marshal.Copy(ptr, samples, 0, count);
-                    return true;
-                } finally {
-                    v4_free_buffer(ptr, len);
-                }
-            } catch (Exception e) {
-                error = e.Message;
-                return false;
+                return backend.TryRender(family, handle, scoreJson, out samples, out error);
             } finally {
-                if (handle != IntPtr.Zero) v4_voice_close(handle);
+                backend.CloseVoice(family, handle);
             }
         }
-
-        private static bool TryRenderV6(string bankDir, string scoreJson, out float[] samples, out string error) {
-            samples = Array.Empty<float>();
-            error = string.Empty;
-            if (!IsV6Available || string.IsNullOrWhiteSpace(bankDir) || string.IsNullOrWhiteSpace(scoreJson)) {
-                error = "Native libvocaloid6.so unavailable or invalid arguments.";
-                return false;
-            }
-
-            IntPtr handle = IntPtr.Zero;
-            try {
-                handle = v6_voice_open(bankDir);
-                if (handle == IntPtr.Zero) {
-                    error = ReadString(v6_last_error());
-                    return false;
-                }
-                IntPtr ptr = v6_render(handle, scoreJson, out nuint len);
-                if (ptr == IntPtr.Zero || len == 0) {
-                    error = ReadString(v6_last_error());
-                    return false;
-                }
-                try {
-                    int count = checked((int)len);
-                    samples = new float[count];
-                    Marshal.Copy(ptr, samples, 0, count);
-                    return true;
-                } finally {
-                    v6_free_buffer(ptr, len);
-                }
-            } catch (Exception e) {
-                error = e.Message;
-                return false;
-            } finally {
-                if (handle != IntPtr.Zero) v6_voice_close(handle);
-            }
-        }
-
-        private static string ReadString(IntPtr ptr) =>
-            ptr == IntPtr.Zero ? string.Empty : Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
     }
 }
