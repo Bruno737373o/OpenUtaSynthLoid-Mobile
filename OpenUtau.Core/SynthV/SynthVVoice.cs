@@ -27,6 +27,14 @@ namespace OpenUtau.Core.SynthV {
         [JsonProperty("styles")]
         public List<SynthVStyle> Styles { get; set; } = new();
 
+        [JsonProperty("format")]    public string Format { get; set; } = string.Empty;
+        [JsonProperty("models")]    public List<string> Models { get; set; } = new();
+        [JsonProperty("container")] public string? Container { get; set; }
+        [JsonProperty("duration")]  public string? Duration { get; set; }
+        [JsonProperty("acoustic")]  public string? Acoustic { get; set; }
+        [JsonProperty("vocoder")]   public string? Vocoder { get; set; }
+        [JsonProperty("f0")]        public string? F0 { get; set; }
+
         // quality_validated is intentionally ignored — editor-only field.
     }
 

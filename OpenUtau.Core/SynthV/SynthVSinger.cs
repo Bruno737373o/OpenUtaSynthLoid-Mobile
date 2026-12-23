@@ -107,10 +107,21 @@ namespace OpenUtau.Core.SynthV {
                     return;
                 }
 
-                // Validate required model families.
-                foreach (var family in new[] { "acoustic", "f0", "duration" }) {
-                    if (!voice.ModelFiles.ContainsKey(family)) {
-                        errors.Add($"voice.json is missing model family: {family}");
+                bool hasFlatOrOpenSvModels =
+                    !string.IsNullOrWhiteSpace(voice.Acoustic) &&
+                    !string.IsNullOrWhiteSpace(voice.F0) &&
+                    !string.IsNullOrWhiteSpace(voice.Duration);
+                bool hasContainer =
+                    !string.IsNullOrWhiteSpace(voice.Container) ||
+                    File.Exists(Path.Combine(voiceDir, "voice.nofs")) ||
+                    File.Exists(Path.Combine(voiceDir, "opensv-voice.json"));
+
+                if (!hasFlatOrOpenSvModels && !hasContainer) {
+                    // Validate required SV2 model families.
+                    foreach (var family in new[] { "acoustic", "f0", "duration" }) {
+                        if (!voice.ModelFiles.ContainsKey(family)) {
+                            errors.Add($"voice.json is missing model family: {family}");
+                        }
                     }
                 }
 

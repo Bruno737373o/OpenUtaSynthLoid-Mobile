@@ -193,18 +193,32 @@ namespace OpenUtau.Core.SynthV {
                 }
             }
 
+            string lang = NormalizeLanguage(defaultLanguage);
             var notes = new JArray();
             foreach (var entry in entries) {
                 var phonemesArr = new JArray(entry.Phones.Select(p => (JToken)p));
                 notes.Add(new JObject {
-                    ["language"] = defaultLanguage,
+                    ["language"] = lang,
                     ["duration"] = Math.Max(0.01, entry.DurationMs / 1000.0),
-                    ["tone"]     = entry.Tone,
+                    ["tone"]     = 0,
                     ["phones"]   = phonemesArr,
                 });
             }
 
             return new JObject { ["notes"] = notes }.ToString(Formatting.None);
+        }
+
+        private static string NormalizeLanguage(string? language) {
+            return (language ?? string.Empty).Trim().ToLowerInvariant() switch {
+                "ja" or "jp" or "japanese" => "japanese",
+                "zh" or "zh-cn" or "mandarin" or "chinese" => "mandarin",
+                "yue" or "zh-hk" or "cantonese" => "cantonese",
+                "es" or "spanish" => "spanish",
+                "ko" or "korean" => "korean",
+                "en" or "english" => "english",
+                { Length: > 0 } other => other,
+                _ => "japanese",
+            };
         }
 
         private static string BuildRenderRequest(List<DurationPhone> phones, float[] pitchMidi) {
@@ -283,7 +297,8 @@ namespace OpenUtau.Core.SynthV {
                 int pitchIndex = (tick - pitchStart) / pitchInterval;
                 pitchIndex = Math.Clamp(pitchIndex, 0, phrase.pitches.Length - 1);
                 // centitones → MIDI semitone
-                output[frame] = phrase.pitches[pitchIndex] / 100f;
+                float midi = phrase.pitches[pitchIndex] / 100f;
+                output[frame] = float.IsFinite(midi) ? Math.Clamp(midi, 0f, 127f) : 60f;
             }
 
             return output;
@@ -320,11 +335,17 @@ namespace OpenUtau.Core.SynthV {
                     string container = Path.Combine(singer.VoiceDir, "voice.nofs");
                     if (File.Exists(document)) {
                         voicePath = document;
-                        modelsDir = Path.Combine(singer.VoiceDir, "models");
+                        modelsDir = ResolveModelsDir(singer.VoiceDir);
                     } else if (File.Exists(container)) {
                         voicePath = container;
                     } else {
                         voicePath = Path.Combine(singer.VoiceDir, "voice.json");
+                        string localModels = Path.Combine(singer.VoiceDir, "models");
+                        if (Directory.Exists(localModels)) {
+                            modelsDir = localModels;
+                        } else {
+                            modelsDir = ResolveModelsDir(singer.VoiceDir);
+                        }
                     }
                     var handle = SynthVNative.Create(
                         voicePath,
@@ -343,6 +364,23 @@ namespace OpenUtau.Core.SynthV {
                     return handle;
                 }
             }
+        }
+
+        private static string ResolveModelsDir(string voiceDir) {
+            string localModels = Path.Combine(voiceDir, "models");
+            if (Directory.Exists(localModels) && Directory.EnumerateFiles(localModels, "*.dnni", SearchOption.AllDirectories).Any()) {
+                return localModels;
+            }
+            string? envModels = Environment.GetEnvironmentVariable("OPENSVMODELS");
+            if (!string.IsNullOrWhiteSpace(envModels) && Directory.Exists(envModels)) {
+                return envModels;
+            }
+            foreach (string? root in new[] { PathManager.Inst.SingersPath, PathManager.Inst.SingersInstallPath }) {
+                if (string.IsNullOrWhiteSpace(root)) continue;
+                string shared = Path.Combine(root, "models");
+                if (Directory.Exists(shared)) return shared;
+            }
+            return localModels;
         }
 
         // ── inner types ───────────────────────────────────────────────────────
