@@ -38,21 +38,30 @@
     </ItemGroup>
 
     <!-- Biblioteca nativa do motor SynthV (rynthvx-android) -->
-    <ItemGroup Condition="Exists('libs\arm64-v8a\librynthvx.so')">
+    <ItemGroup Condition="Exists('libs\arm64-v8a\librynthvx.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')">
         <AndroidNativeLibrary Include="libs\arm64-v8a\librynthvx.so" Abi="arm64-v8a" />
     </ItemGroup>
 
-    <!-- Bibliotecas nativas dos motores Vocaloid 4 e 6 (clean-room) -->
-    <ItemGroup Condition="Exists('libs\arm64-v8a\libvocaloid4.so')">
+    <!-- Bibliotecas nativas dos motores Vocaloid 4 e 6 (clean-room, 16KB aligned) -->
+    <ItemGroup Condition="Exists('libs\arm64-v8a\libvocaloid4.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')">
         <AndroidNativeLibrary Include="libs\arm64-v8a\libvocaloid4.so" Abi="arm64-v8a" />
     </ItemGroup>
-    <ItemGroup Condition="Exists('libs\arm64-v8a\libvocaloid6.so')">
+    <ItemGroup Condition="Exists('libs\arm64-v8a\libvocaloid6.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')">
         <AndroidNativeLibrary Include="libs\arm64-v8a\libvocaloid6.so" Abi="arm64-v8a" />
     </ItemGroup>
+    <ItemGroup Condition="Exists('libs\x86_64\libvocaloid4.so') and '$(RuntimeIdentifier)' == 'android-x64'">
+        <AndroidNativeLibrary Include="libs\x86_64\libvocaloid4.so" Abi="x86_64" />
+    </ItemGroup>
+    <ItemGroup Condition="Exists('libs\x86_64\libvocaloid6.so') and '$(RuntimeIdentifier)' == 'android-x64'">
+        <AndroidNativeLibrary Include="libs\x86_64\libvocaloid6.so" Abi="x86_64" />
+    </ItemGroup>
 
-    <!-- Biblioteca nativa do OpenSV+ (OpenFlat) -->
-    <ItemGroup Condition="Exists('libs\arm64-v8a\libopensv_native.so')">
+    <!-- Biblioteca nativa do OpenSV+ (OpenFlat, 16KB aligned) -->
+    <ItemGroup Condition="Exists('libs\arm64-v8a\libopensv_native.so') and '$(BuildOpenSvFromSource)' != 'true' and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')">
         <AndroidNativeLibrary Include="libs\arm64-v8a\libopensv_native.so" Abi="arm64-v8a" />
+    </ItemGroup>
+    <ItemGroup Condition="Exists('libs\x86_64\libopensv_native.so') and '$(BuildOpenSvFromSource)' != 'true' and '$(RuntimeIdentifier)' == 'android-x64'">
+        <AndroidNativeLibrary Include="libs\x86_64\libopensv_native.so" Abi="x86_64" />
     </ItemGroup>
 
     <Target Name="PreserveAndroidBaseFrameworkAssemblies" BeforeTargets="PrepareForILLink"
