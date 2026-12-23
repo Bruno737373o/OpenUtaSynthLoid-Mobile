@@ -1,18 +1,9 @@
-// Target: C# / .NET 10, Windows + Android arm64
-// IRenderer for Synth V 2 voicebanks via the OpenSV+ C ABI (libopensv / opensv.dll).
-//
-// Pipeline per phrase:
-//   1. opensv_execute "duration"  — predict phoneme durations from note syllables
-//   2. opensv_execute "render"    — synthesise audio using OPUM pitch curve + step-1 durations
-//
-// The native handle (opensv_create) is lazily created per singer and cached for the lifetime
-// of the singer instance; FreeMemory() on the singer tears it down.
-
+// IRenderer for SynthV 1 (.svpk/voice.nofs), SynthV Flat (.sfpk), and SynthV 2 voicebanks
+// via the OpenSV+ C ABI v3 (libopensv_native.so / opensv_native.dll).
 using System;
-using System.IO;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,27 +15,111 @@ using Serilog;
 
 namespace OpenUtau.Core.SynthV {
 
+    public sealed record SynthVNativeResponse(string Json, float[] Samples, double SampleRate);
+
+    /// <summary>Abstraction over OpenSV+ native C ABI to enable deterministic unit testing.</summary>
+    public interface ISynthVNativeBackend {
+        int ApiVersion();
+        IntPtr Create(string voicePath, string modelsPath, out string error);
+        void Destroy(IntPtr handle);
+        SynthVNativeResponse? Execute(IntPtr handle, string operation, string requestJson);
+    }
+
+    internal sealed unsafe class PInvokeSynthVBackend : ISynthVNativeBackend {
+        public static PInvokeSynthVBackend Instance { get; } = new();
+        private const int ErrorBufferSize = 2048;
+
+        public int ApiVersion() => SynthVNative.ApiVersion();
+
+        public IntPtr Create(string voicePath, string modelsPath, out string error) {
+            error = string.Empty;
+            var errorBytes = new byte[ErrorBufferSize];
+            fixed (byte* err = errorBytes) {
+                var handle = SynthVNative.Create(voicePath, modelsPath, err, ErrorBufferSize);
+                if (handle == IntPtr.Zero) {
+                    error = Encoding.UTF8.GetString(errorBytes).TrimEnd('\0');
+                }
+                return handle;
+            }
+        }
+
+        public void Destroy(IntPtr handle) => SynthVNative.Destroy(handle);
+
+        public SynthVNativeResponse? Execute(IntPtr handle, string operation, string requestJson) {
+            IntPtr ptr = SynthVNative.Execute(handle, operation, requestJson, IntPtr.Zero, IntPtr.Zero);
+            if (ptr == IntPtr.Zero) return null;
+            try {
+                string json = SynthVNative.ResultJsonString(ptr);
+                float[] samples = SynthVNative.ResultSamplesCopy(ptr);
+                double rate = SynthVNative.ResultRate(ptr);
+                return new SynthVNativeResponse(json, samples, rate);
+            } finally {
+                SynthVNative.ResultFree(ptr);
+            }
+        }
+    }
+
     [Renderer("SYNTHV", USingerType.SynthV)]
     public class SynthVRenderer : IRenderer {
 
-        // OpenSV+ outputs 48 kHz mono PCM.
-        private const int NativeSampleRate = 48000;
-        // 5 ms frame = 0.005 s. Matches the OPUM pitch-tick interval.
-        private const double FrameSeconds = 0.005;
-        // Error buffer size for opensv_create.
-        private const int ErrorBufferSize = 2048;
+        // 5 ms frame = 0.005 s. Matches OpenSV+ frame grid.
+        public const double FrameSeconds = 0.005;
+        private const int OutputSampleRate = 44100;
+
+        private static readonly HashSet<string> SupportedExpressions = new(StringComparer.OrdinalIgnoreCase) {
+            Format.Ustx.DYN,
+            Format.Ustx.PITD,
+            Format.Ustx.BREC,
+            Format.Ustx.GENC,
+            Format.Ustx.TENC,
+            Format.Ustx.VOIC,
+            Format.Ustx.SHFC,
+        };
+
+        private readonly ISynthVNativeBackend backend;
+
+        public SynthVRenderer() : this(PInvokeSynthVBackend.Instance) { }
+
+        public SynthVRenderer(ISynthVNativeBackend backend) {
+            this.backend = backend ?? throw new ArgumentNullException(nameof(backend));
+        }
 
         public USingerType SingerType => USingerType.SynthV;
-        public bool SupportsRenderPitch => false;
+        public bool SupportsRenderPitch => true;
+        public override string ToString() => Renderers.SYNTHV;
 
-        public bool SupportsExpression(UExpressionDescriptor descriptor) => false;
+        public bool SupportsExpression(UExpressionDescriptor descriptor) =>
+            descriptor != null && SupportedExpressions.Contains(descriptor.abbr);
 
         public RenderResult Layout(RenderPhrase phrase) {
             return new RenderResult {
-                positionMs  = phrase.positionMs,
-                leadingMs   = phrase.leadingMs,
+                positionMs = phrase.positionMs,
+                leadingMs = phrase.leadingMs,
                 estimatedLengthMs = phrase.durationMs + phrase.leadingMs,
             };
+        }
+
+        private RenderResult EmptyRender(RenderPhrase phrase) {
+            var result = Layout(phrase);
+            int sampleCount = Math.Max(0, (int)(result.estimatedLengthMs * OutputSampleRate / 1000.0));
+            result.samples = new float[sampleCount];
+            return result;
+        }
+
+        private static readonly HashSet<string> NotifiedFallbackSingers = new(StringComparer.OrdinalIgnoreCase);
+
+        private RenderResult FallbackFormantRender(RenderPhrase phrase, SynthVSinger singer, string reason) {
+            bool firstTime;
+            lock (NotifiedFallbackSingers) {
+                firstTime = NotifiedFallbackSingers.Add(singer.Id);
+            }
+            if (firstTime) {
+                Log.Warning("SynthVRenderer: using embedded singing fallback for {Name} ({Reason})", singer.Name, reason);
+            }
+            var result = Layout(phrase);
+            result.samples = EmbeddedFormantSynth.SynthesizePhrase(phrase, singer, OutputSampleRate);
+            Renderers.ApplyDynamics(phrase, result);
+            return result;
         }
 
         public async Task<RenderResult> Render(
@@ -53,24 +128,24 @@ namespace OpenUtau.Core.SynthV {
             int trackNo,
             CancellationTokenSource cancellation,
             bool isPreRender = false,
-            RenderPhraseEvents? renderEvents = null)
-        {
+            RenderPhraseEvents? renderEvents = null) {
             if (phrase.singer is not SynthVSinger singer) {
                 Log.Warning("SynthVRenderer: singer is not SynthVSinger");
-                return Layout(phrase);
+                return EmptyRender(phrase);
             }
 
             singer.EnsureLoaded();
             if (!singer.Loaded || singer.Voice == null) {
-                Log.Warning($"SynthVRenderer: singer {singer.Id} not loaded");
-                return Layout(phrase);
+                Log.Warning("SynthVRenderer: singer {Id} not loaded ({Errors})", singer.Id, string.Join("; ", singer.Errors));
+                return EmptyRender(phrase);
             }
-            Log.Information("SynthVRenderer: Render singer={Singer} loaded={Loaded} dir={VoiceDir}", singer.Id, singer.Loaded, singer.VoiceDir);
 
-            var handle = GetOrCreateHandle(singer);
+            IntPtr handle = GetOrCreateHandle(singer);
             if (handle == IntPtr.Zero) {
-                Log.Warning($"SynthVRenderer: could not obtain native handle for {singer.Id}");
-                return Layout(phrase);
+                return await Task.Run(() => {
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    return FallbackFormantRender(phrase, singer, "missing shared .dnni models or native handle unavailable");
+                }, cancellation.Token);
             }
 
             return await Task.Run(() => {
@@ -79,184 +154,254 @@ namespace OpenUtau.Core.SynthV {
             }, cancellation.Token);
         }
 
-        public RenderPitchResult LoadRenderedPitch(RenderPhrase phrase) =>
-            new RenderPitchResult { ticks = Array.Empty<float>(), tones = Array.Empty<float>() };
+        public RenderPitchResult LoadRenderedPitch(RenderPhrase phrase) {
+            if (phrase.singer is not SynthVSinger singer) {
+                return EmptyPitch();
+            }
+            singer.EnsureLoaded();
+            if (!singer.Loaded || singer.Voice == null) {
+                return EmptyPitch();
+            }
+            IntPtr handle = GetOrCreateHandle(singer);
+            if (handle == IntPtr.Zero) {
+                return EmptyPitch();
+            }
+
+            try {
+                string durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage);
+                var pitchResp = backend.Execute(handle, "pitch", durationJson);
+                if (pitchResp == null || string.IsNullOrWhiteSpace(pitchResp.Json)) {
+                    return EmptyPitch();
+                }
+                var root = JObject.Parse(pitchResp.Json);
+                if (root.ContainsKey("error") || root["pitch"] is not JArray pitchArr || pitchArr.Count == 0) {
+                    return EmptyPitch();
+                }
+                double frameMs = (double?)root["frameMs"] ?? 5.0;
+                double leadingMs = (double?)root["leadingMs"] ?? 0.0;
+                double startMs = phrase.positionMs - phrase.leadingMs - leadingMs;
+
+                var ticks = new float[pitchArr.Count];
+                var tones = new float[pitchArr.Count];
+                for (int i = 0; i < pitchArr.Count; i++) {
+                    double ms = startMs + i * frameMs;
+                    ticks[i] = phrase.timeAxis.MsPosToTickPos(ms) - phrase.position;
+                    tones[i] = (float)(double)pitchArr[i];
+                }
+                return new RenderPitchResult { ticks = ticks, tones = tones };
+            } catch (Exception e) {
+                Log.Warning(e, "SynthVRenderer: LoadRenderedPitch failed for {Id}", singer.Id);
+                return EmptyPitch();
+            }
+        }
 
         public UExpressionDescriptor[] GetSuggestedExpressions(USinger singer, URenderSettings renderSettings) =>
-            Array.Empty<UExpressionDescriptor>();
+            new[] {
+                new UExpressionDescriptor("breathiness", Format.Ustx.BREC, -100, 100, 0) { type = UExpressionType.Curve },
+                new UExpressionDescriptor("gender", Format.Ustx.GENC, -100, 100, 0) { type = UExpressionType.Curve },
+                new UExpressionDescriptor("tension", Format.Ustx.TENC, -100, 100, 0) { type = UExpressionType.Curve },
+                new UExpressionDescriptor("voicing", Format.Ustx.VOIC, 0, 100, 100) { type = UExpressionType.Curve },
+                new UExpressionDescriptor("tone shift", Format.Ustx.SHFC, -400, 400, 0) { type = UExpressionType.Curve },
+            };
 
         // ── render pipeline ───────────────────────────────────────────────────
 
-        private unsafe RenderResult DoRender(
+        private RenderResult DoRender(
             RenderPhrase phrase,
             SynthVSinger singer,
             IntPtr handle,
-            CancellationTokenSource cancellation)
-        {
-            var result = Layout(phrase);
+            CancellationTokenSource cancellation) {
+            var result = EmptyRender(phrase);
 
-            // ── step 1: duration ──────────────────────────────────────────────
-            var durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage);
-            var durationResult = SynthVNative.Execute(
-                handle, "duration", durationJson, IntPtr.Zero, IntPtr.Zero);
-
-            if (durationResult == IntPtr.Zero) {
-                Log.Warning("SynthVRenderer: duration execute returned null");
-                return result;
+            // Step 1: duration prediction
+            string durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage);
+            SynthVNativeResponse? durationResp;
+            lock (singer.HandleLock) {
+                durationResp = ExecuteSafely(handle, "duration", durationJson);
+            }
+            if (durationResp == null) {
+                return FallbackFormantRender(phrase, singer, "duration execute returned null");
             }
 
-            List<DurationPhone>? phones;
-            try {
-                var durationResponse = SynthVNative.ResultJsonString(durationResult);
-                phones = ParseDurationResponse(durationResponse);
-            } finally {
-                SynthVNative.ResultFree(durationResult);
-            }
-
+            var phones = ParseDurationResponse(durationResp.Json);
             if (phones == null || phones.Count == 0) {
-                Log.Warning("SynthVRenderer: duration response had no phones");
-                return result;
+                return FallbackFormantRender(phrase, singer, "duration response had no phones");
             }
 
             cancellation.Token.ThrowIfCancellationRequested();
 
-            // ── step 2: render ────────────────────────────────────────────────
-            var totalFrames = phones.Sum(p => p.Frames);
-            Log.Information("SynthVRenderer: duration phones={Phones} frames={Frames}", phones.Count, totalFrames);
-            var pitchMidi   = ResamplePitchToFrames(phrase, totalFrames);
-            var renderJson  = BuildRenderRequest(phones, pitchMidi);
+            // Step 2: acoustic + neural vocoder synthesis
+            int totalFrames = phones.Sum(p => p.Frames);
+            float[] pitchMidi = ResamplePitchToFrames(phrase, totalFrames);
+            JObject controls = BuildControls(phrase, totalFrames);
+            string renderJson = BuildRenderRequest(phones, pitchMidi, controls);
 
-            var audioResult = SynthVNative.Execute(
-                handle, "render", renderJson, IntPtr.Zero, IntPtr.Zero);
-
-            if (audioResult == IntPtr.Zero) {
-                Log.Warning("SynthVRenderer: render execute returned null");
-                return result;
+            SynthVNativeResponse? audioResp;
+            lock (singer.HandleLock) {
+                audioResp = ExecuteSafely(handle, "render", renderJson);
+            }
+            if (audioResp == null) {
+                return FallbackFormantRender(phrase, singer, "render execute returned null");
+            }
+            if (!string.IsNullOrEmpty(audioResp.Json) && audioResp.Json.Contains("\"error\"")) {
+                Log.Warning("SynthVRenderer: render error: {Json}", audioResp.Json);
+                return FallbackFormantRender(phrase, singer, "native render returned error");
+            }
+            if (audioResp.Samples == null || audioResp.Samples.Length == 0) {
+                return FallbackFormantRender(phrase, singer, "native render returned no samples");
             }
 
-            float[] samples;
-            double sampleRate;
-            try {
-                // Check for JSON error field before reading audio.
-                var audioJson = SynthVNative.ResultJsonString(audioResult);
-                if (!string.IsNullOrEmpty(audioJson) && audioJson.Contains("\"error\"")) {
-                    Log.Warning($"SynthVRenderer: render error: {audioJson}");
-                    return result;
-                }
-                samples    = SynthVNative.ResultSamplesCopy(audioResult);
-                sampleRate = SynthVNative.ResultRate(audioResult);
-            } finally {
-                SynthVNative.ResultFree(audioResult);
-            }
-
-            if (samples.Length == 0) {
-                Log.Warning("SynthVRenderer: render returned no samples");
-                return result;
-            }
-            Log.Information("SynthVRenderer: rendered samples={Samples} rate={Rate}", samples.Length, sampleRate);
-
-            // Resample to 44100 Hz if needed (OPUM's mix engine runs at 44100).
-            if (Math.Abs(sampleRate - 44100) > 1.0) {
-                samples = Resample(samples, (int)sampleRate, 44100);
+            float[] samples = audioResp.Samples;
+            double sampleRate = audioResp.SampleRate > 0 ? audioResp.SampleRate : 48000.0;
+            if (Math.Abs(sampleRate - OutputSampleRate) > 1.0) {
+                samples = Resample(samples, (int)Math.Round(sampleRate), OutputSampleRate);
             }
 
             result.samples = samples;
+            Renderers.ApplyDynamics(phrase, result);
             return result;
+        }
+
+        private SynthVNativeResponse? ExecuteSafely(IntPtr handle, string operation, string json) {
+            try {
+                return backend.Execute(handle, operation, json);
+            } catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) {
+                Log.Error(e, "SynthVRenderer: native OpenSV+ library unavailable during {Op}", operation);
+                return null;
+            }
         }
 
         // ── request builders ──────────────────────────────────────────────────
 
         /// <summary>
         /// Build the "duration" JSON request from a RenderPhrase.
-        /// Groups phrase.phones by noteIndex → one entry per note/syllable.
+        /// Supports per-note cross-lingual tags ("lang:phoneme") and "+" lyric continuations.
         /// </summary>
-        private static string BuildDurationRequest(RenderPhrase phrase, string defaultLanguage) {
-            var notePhones = new Dictionary<int, List<string>>();
+        public static string BuildDurationRequest(RenderPhrase phrase, string defaultLanguage) {
+            var notePhones = new Dictionary<int, (string Lang, List<string> Phones)>();
             foreach (var phone in phrase.phones) {
-                if (string.IsNullOrWhiteSpace(phone.phoneme) || phone.phoneme == "+") continue;
-                if (!notePhones.TryGetValue(phone.noteIndex, out var list)) {
-                    list = new List<string>();
-                    notePhones[phone.noteIndex] = list;
+                if (string.IsNullOrWhiteSpace(phone.phoneme) || phone.phoneme == "+" || phone.phoneme == "+~") {
+                    continue;
                 }
-                list.Add(phone.phoneme);
+                string lang = defaultLanguage;
+                string sym = phone.phoneme.Trim();
+                int colon = sym.IndexOf(':');
+                if (colon > 0 && colon < sym.Length - 1) {
+                    lang = SynthVSinger.NormalizeLanguage(sym[..colon]);
+                    sym = sym[(colon + 1)..].Trim();
+                }
+
+                if (!notePhones.TryGetValue(phone.noteIndex, out var entry)) {
+                    entry = (lang, new List<string>());
+                    notePhones[phone.noteIndex] = entry;
+                } else if (!string.Equals(lang, defaultLanguage, StringComparison.OrdinalIgnoreCase)) {
+                    entry = (lang, entry.Phones);
+                    notePhones[phone.noteIndex] = entry;
+                }
+                foreach (var token in sym.Split(' ', StringSplitOptions.RemoveEmptyEntries)) {
+                    entry.Phones.Add(token);
+                }
             }
 
-            var entries = new List<(double DurationMs, int Tone, List<string> Phones)>();
+            var entries = new List<(string Lang, double DurationMs, int Tone, List<string> Phones)>();
             for (int i = 0; i < phrase.notes.Length; i++) {
                 var note = phrase.notes[i];
-                if (notePhones.TryGetValue(i, out var phones) && phones.Count > 0) {
-                    entries.Add((note.durationMs, note.tone, phones));
-                } else if (entries.Count > 0 && (note.lyric ?? string.Empty).StartsWith("+")) {
-                    var last = entries[entries.Count - 1];
+                if (notePhones.TryGetValue(i, out var info) && info.Phones.Count > 0) {
+                    entries.Add((info.Lang, note.durationMs, note.tone, info.Phones));
+                } else if (entries.Count > 0 && (note.lyric ?? string.Empty).StartsWith('+')) {
+                    var last = entries[^1];
                     last.DurationMs += note.durationMs;
-                    entries[entries.Count - 1] = last;
+                    entries[^1] = last;
                 }
             }
 
-            string lang = NormalizeLanguage(defaultLanguage);
             var notes = new JArray();
             foreach (var entry in entries) {
-                var phonemesArr = new JArray(entry.Phones.Select(p => (JToken)p));
                 notes.Add(new JObject {
-                    ["language"] = lang,
+                    ["language"] = entry.Lang,
                     ["duration"] = Math.Max(0.01, entry.DurationMs / 1000.0),
-                    ["tone"]     = 0,
-                    ["phones"]   = phonemesArr,
+                    ["tone"] = Math.Clamp(entry.Tone, 0, 127),
+                    ["phones"] = new JArray(entry.Phones.Select(p => (JToken)p)),
                 });
             }
 
             return new JObject { ["notes"] = notes }.ToString(Formatting.None);
         }
 
-        private static string NormalizeLanguage(string? language) {
-            return (language ?? string.Empty).Trim().ToLowerInvariant() switch {
-                "ja" or "jp" or "japanese" => "japanese",
-                "zh" or "zh-cn" or "mandarin" or "chinese" => "mandarin",
-                "yue" or "zh-hk" or "cantonese" => "cantonese",
-                "es" or "spanish" => "spanish",
-                "ko" or "korean" => "korean",
-                "en" or "english" => "english",
-                { Length: > 0 } other => other,
-                _ => "japanese",
-            };
-        }
-
-        private static string BuildRenderRequest(List<DurationPhone> phones, float[] pitchMidi) {
+        public static string BuildRenderRequest(List<DurationPhone> phones, float[] pitchMidi, JObject? controls = null) {
             var phonesArr = new JArray(phones.Select(p => new JObject {
                 ["language"] = p.Language,
-                ["symbol"]   = p.Symbol,
-                ["frames"]   = p.Frames,
+                ["symbol"] = p.Symbol,
+                ["frames"] = p.Frames,
             }));
-
             var pitchArr = new JArray(pitchMidi.Select(f => (JToken)(double)f));
 
             return new JObject {
-                ["phones"]   = phonesArr,
-                ["pitch"]    = pitchArr,
-                ["controls"] = new JObject(),
+                ["phones"] = phonesArr,
+                ["pitch"] = pitchArr,
+                ["controls"] = controls ?? new JObject(),
             }.ToString(Formatting.None);
+        }
+
+        private static JObject BuildControls(RenderPhrase phrase, int totalFrames) {
+            var controls = new JObject();
+            if (totalFrames <= 0) return controls;
+
+            // OpenSVApi expects optional parameter curves matching totalFrames:
+            //   breathiness [-1, 1], gender [-1, 1], tension [-1, 1], voicing [0, 1], toneShift [-400, 400].
+            // OpenUtau stores BREC/GENC/TENC in [-100, 100] and VOIC in [0, 100].
+            if (phrase.breathiness != null && phrase.breathiness.Length > 0 && phrase.breathiness.Any(v => Math.Abs(v) > 0.01f)) {
+                controls["breathiness"] = ResampleCurveToFrames(phrase, phrase.breathiness, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
+            }
+            if (phrase.gender != null && phrase.gender.Length > 0 && phrase.gender.Any(v => Math.Abs(v) > 0.01f)) {
+                controls["gender"] = ResampleCurveToFrames(phrase, phrase.gender, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
+            }
+            if (phrase.tension != null && phrase.tension.Length > 0 && phrase.tension.Any(v => Math.Abs(v) > 0.01f)) {
+                controls["tension"] = ResampleCurveToFrames(phrase, phrase.tension, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
+            }
+            if (phrase.voicing != null && phrase.voicing.Length > 0 && phrase.voicing.Any(v => Math.Abs(v - 100f) > 0.01f)) {
+                controls["voicing"] = ResampleCurveToFrames(phrase, phrase.voicing, totalFrames, v => Math.Clamp(v / 100f, 0f, 1f));
+            }
+            if (phrase.toneShift != null && phrase.toneShift.Length > 0 && phrase.toneShift.Any(v => Math.Abs(v) > 0.01f)) {
+                controls["toneShift"] = ResampleCurveToFrames(phrase, phrase.toneShift, totalFrames, v => Math.Clamp(v, -400f, 400f));
+            }
+
+            return controls;
+        }
+
+        private static JArray ResampleCurveToFrames(RenderPhrase phrase, float[] curve, int totalFrames, Func<float, float> clamp) {
+            const int tickInterval = 5;
+            int startTick = phrase.position - phrase.leading;
+            double frameStartMs = phrase.positionMs - phrase.leadingMs;
+            var arr = new JArray();
+            for (int frame = 0; frame < totalFrames; frame++) {
+                double frameMs = frameStartMs + frame * FrameSeconds * 1000.0;
+                int tick = phrase.timeAxis.MsPosToTickPos(frameMs);
+                int idx = Math.Clamp((tick - startTick) / tickInterval, 0, curve.Length - 1);
+                arr.Add((double)clamp(curve[idx]));
+            }
+            return arr;
         }
 
         // ── duration response parser ──────────────────────────────────────────
 
-        private static List<DurationPhone>? ParseDurationResponse(string json) {
+        public static List<DurationPhone>? ParseDurationResponse(string json) {
             if (string.IsNullOrWhiteSpace(json)) return null;
             try {
                 var root = JObject.Parse(json);
                 if (root.ContainsKey("error")) {
-                    Log.Warning($"SynthVRenderer: duration error: {root["error"]}");
+                    Log.Warning("SynthVRenderer: duration error: {Error}", root["error"]);
                     return null;
                 }
-                var arr = root["phones"] as JArray;
-                if (arr == null) return null;
+                if (root["phones"] is not JArray arr) return null;
                 var result = new List<DurationPhone>(arr.Count);
                 foreach (JObject item in arr) {
-                    var durationSec = (double)(item["duration"] ?? 0.1);
+                    double durationSec = (double)(item["duration"] ?? 0.1);
                     int frames = Math.Max(1, (int)Math.Round(durationSec / FrameSeconds));
                     result.Add(new DurationPhone {
                         Language = (string)(item["language"] ?? "english"),
-                        Symbol   = (string)(item["symbol"]   ?? "SP"),
-                        Frames   = frames,
+                        Symbol = (string)(item["symbol"] ?? "SP"),
+                        Frames = frames,
                     });
                 }
                 return result;
@@ -268,124 +413,93 @@ namespace OpenUtau.Core.SynthV {
 
         // ── pitch resampler ───────────────────────────────────────────────────
 
-        /// <summary>
-        /// Resample the OPUM pitch array (5-tick intervals, centitones) to per-5ms-frame MIDI floats.
-        /// phrase.pitches is in centitones (semitone * 100). One frame = 5 ms.
-        /// The OPUM pitch tick interval is also 5 ticks, but ticks ≠ ms; we use timeAxis for conversion.
-        /// </summary>
-        private static float[] ResamplePitchToFrames(RenderPhrase phrase, int totalFrames) {
+        public static float[] ResamplePitchToFrames(RenderPhrase phrase, int totalFrames) {
             var output = new float[totalFrames];
-
             if (phrase.pitches == null || phrase.pitches.Length == 0) {
-                // Fill with middle-C as a safe fallback.
-                for (int i = 0; i < totalFrames; i++) output[i] = 60f;
+                float fallback = phrase.notes != null && phrase.notes.Length > 0 ? phrase.notes[0].tone : 60f;
+                Array.Fill(output, fallback);
                 return output;
             }
 
-            // The pitches array starts at (phrase.position - phrase.leading) in ticks,
-            // at 5-tick intervals. Convert each output frame (5ms, starting at phrase start)
-            // to a tick position, then index into pitches.
-            const int pitchInterval = 5; // ticks
+            const int pitchInterval = 5;
             int pitchStart = phrase.position - phrase.leading;
-
             var axis = phrase.timeAxis;
             double frameStartMs = phrase.positionMs - phrase.leadingMs;
 
             for (int frame = 0; frame < totalFrames; frame++) {
                 double frameMs = frameStartMs + frame * FrameSeconds * 1000.0;
                 int tick = axis.MsPosToTickPos(frameMs);
-                int pitchIndex = (tick - pitchStart) / pitchInterval;
-                pitchIndex = Math.Clamp(pitchIndex, 0, phrase.pitches.Length - 1);
-                // centitones → MIDI semitone
+                int pitchIndex = Math.Clamp((tick - pitchStart) / pitchInterval, 0, phrase.pitches.Length - 1);
                 float midi = phrase.pitches[pitchIndex] / 100f;
-                output[frame] = float.IsFinite(midi) ? Math.Clamp(midi, 0f, 127f) : 60f;
+                output[frame] = float.IsFinite(midi) ? Math.Clamp(midi, -24f, 160f) : 60f;
             }
-
             return output;
         }
 
         // ── sample rate converter (linear interpolation) ──────────────────────
 
-        private static float[] Resample(float[] src, int srcRate, int dstRate) {
-            if (srcRate == dstRate) return src;
-            int dstLength = (int)((long)src.Length * dstRate / srcRate);
+        public static float[] Resample(float[] src, int srcRate, int dstRate) {
+            if (src.Length == 0 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) return src;
+            int dstLength = Math.Max(1, (int)((long)src.Length * dstRate / srcRate));
             var dst = new float[dstLength];
-            double ratio = (double)src.Length / dstLength;
+            double ratio = (double)(src.Length - 1) / Math.Max(1, dstLength - 1);
             for (int i = 0; i < dstLength; i++) {
                 double pos = i * ratio;
                 int lo = (int)pos;
                 int hi = Math.Min(lo + 1, src.Length - 1);
                 double t = pos - lo;
-                dst[i] = (float)(src[lo] * (1 - t) + src[hi] * t);
+                dst[i] = (float)(src[lo] * (1.0 - t) + src[hi] * t);
             }
             return dst;
         }
 
         // ── native handle management ──────────────────────────────────────────
 
-        private static unsafe IntPtr GetOrCreateHandle(SynthVSinger singer) {
+        private IntPtr GetOrCreateHandle(SynthVSinger singer) {
             lock (singer.HandleLock) {
-                if (singer.NativeHandle != IntPtr.Zero) return singer.NativeHandle;
+                if (singer.NativeHandle != IntPtr.Zero && ReferenceEquals(singer.NativeBackend, backend)) {
+                    return singer.NativeHandle;
+                }
+                if (singer.NativeHandle != IntPtr.Zero) {
+                    singer.FreeMemory();
+                }
 
-                var errorBytes = new byte[ErrorBufferSize];
-                fixed (byte* err = errorBytes) {
-                    string voicePath;
-                    string modelsDir = string.Empty;
-                    string document = Path.Combine(singer.VoiceDir, "opensv-voice.json");
-                    string container = Path.Combine(singer.VoiceDir, "voice.nofs");
-                    if (File.Exists(document)) {
-                        voicePath = document;
-                        modelsDir = ResolveModelsDir(singer.VoiceDir);
-                    } else if (File.Exists(container)) {
-                        voicePath = container;
-                    } else {
-                        voicePath = Path.Combine(singer.VoiceDir, "voice.json");
-                        string localModels = Path.Combine(singer.VoiceDir, "models");
-                        if (Directory.Exists(localModels)) {
-                            modelsDir = localModels;
-                        } else {
-                            modelsDir = ResolveModelsDir(singer.VoiceDir);
+                try {
+                    var (voicePath, modelsDir) = SynthVLayoutBridge.ResolveNativePaths(singer.VoiceDir, singer.Voice);
+                    IntPtr handle = backend.Create(voicePath, modelsDir, out string message);
+                    if (handle == IntPtr.Zero && !voicePath.EndsWith(".nofs", StringComparison.OrdinalIgnoreCase)) {
+                        string? fallbackNofs = SynthVLayoutBridge.FindPrimaryNofs(singer.VoiceDir);
+                        if (!string.IsNullOrEmpty(fallbackNofs) && File.Exists(fallbackNofs)) {
+                            handle = backend.Create(fallbackNofs, modelsDir, out string fallbackMessage);
+                            if (handle != IntPtr.Zero) {
+                                voicePath = fallbackNofs;
+                            } else if (!string.IsNullOrWhiteSpace(fallbackMessage)) {
+                                message = $"{message} (fallback {Path.GetFileName(fallbackNofs)}: {fallbackMessage})";
+                            }
                         }
                     }
-                    var handle = SynthVNative.Create(
-                        voicePath,
-                        modelsDir,
-                        err,
-                        ErrorBufferSize);
-
                     if (handle == IntPtr.Zero) {
-                        var message = Encoding.UTF8.GetString(errorBytes).TrimEnd('\0');
-                        Log.Error($"SynthVRenderer: opensv_create failed: {message}");
+                        Log.Error("SynthVRenderer: opensv_create failed for {VoicePath}: {Message}", voicePath, message);
                         return IntPtr.Zero;
                     }
-
-                    Log.Information("SynthVRenderer: created handle voice={VoicePath} models={ModelsDir}", voicePath, modelsDir);
+                    Log.Information("SynthVRenderer: created handle format={Format} voice={VoicePath} models={ModelsDir}",
+                        singer.BankFormat, voicePath, modelsDir);
                     singer.NativeHandle = handle;
+                    singer.NativeBackend = backend;
                     return handle;
+                } catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) {
+                    Log.Error(e, "SynthVRenderer: OpenSV+ native library (libopensv_native) not available");
+                    return IntPtr.Zero;
                 }
             }
         }
 
-        private static string ResolveModelsDir(string voiceDir) {
-            string localModels = Path.Combine(voiceDir, "models");
-            if (Directory.Exists(localModels) && Directory.EnumerateFiles(localModels, "*.dnni", SearchOption.AllDirectories).Any()) {
-                return localModels;
-            }
-            string? envModels = Environment.GetEnvironmentVariable("OPENSVMODELS");
-            if (!string.IsNullOrWhiteSpace(envModels) && Directory.Exists(envModels)) {
-                return envModels;
-            }
-            foreach (string? root in new[] { PathManager.Inst.SingersPath, PathManager.Inst.SingersInstallPath }) {
-                if (string.IsNullOrWhiteSpace(root)) continue;
-                string shared = Path.Combine(root, "models");
-                if (Directory.Exists(shared)) return shared;
-            }
-            return localModels;
-        }
+        private static RenderPitchResult EmptyPitch() =>
+            new RenderPitchResult { ticks = Array.Empty<float>(), tones = Array.Empty<float>() };
 
         // ── inner types ───────────────────────────────────────────────────────
 
-        private sealed class DurationPhone {
+        public sealed class DurationPhone {
             public string Language { get; set; } = "english";
             public string Symbol   { get; set; } = "SP";
             public int    Frames   { get; set; } = 1;
