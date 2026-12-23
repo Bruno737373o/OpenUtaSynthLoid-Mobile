@@ -26,30 +26,29 @@ internal static class FlatLayout
         ("pitch_model", "vocoder"),
         ("timing_model", "duration"),
         ("f0_model", "f0"),
-        ("acoustic", "acoustic"),
-        ("vocoder", "vocoder"),
-        ("duration", "duration"),
-        ("f0", "f0"),
     };
 
     private static readonly string[] Roles = { "acoustic", "vocoder", "duration", "f0" };
 
     /// <summary>解密模型、按 Flat 配置的角色放好，并写入 opensv-voice.json。</summary>
-    public static string? Ensure(string dir, SynthV2Voice manifest, IEnumerable<string>? extraModelRoots = null)
+    public static string? Ensure(string dir, SynthV2Voice manifest)
     {
         try
         {
+            string models = Path.Combine(dir, "models");
+            if (!Directory.Exists(models)) return null;
+
             JObject? config = ReadFlatConfig(dir);
             if (config == null)
             {
-                AppLog.Warn("FlatLayout: voice.nofs / info.nofs 里没有模型角色配置");
+                AppLog.Warn("FlatLayout: voice.nofs 里没有模型角色配置");
                 return null;
             }
 
             var roleIds = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach ((string field, string role) in RoleFields)
             {
-                if (!roleIds.ContainsKey(role) && (string?)config[field] is { Length: > 0 } id)
+                if ((string?)config[field] is { Length: > 0 } id)
                 {
                     roleIds[role] = NormalizeModelId(id);
                 }
@@ -61,43 +60,15 @@ internal static class FlatLayout
             }
 
             ApplyMetadata(manifest, config);
-            manifest.Acoustic = roleIds["acoustic"];
-            manifest.Vocoder = roleIds["vocoder"];
-            manifest.Duration = roleIds["duration"];
-            manifest.F0 = roleIds["f0"];
-
-            string models = Path.Combine(dir, "models");
-            string fullModelsRoot = Path.GetFullPath(models);
-            List<string> searchRoots = new();
-            if (Directory.Exists(models)) searchRoots.Add(models);
-            if (extraModelRoots != null)
-            {
-                foreach (string root in extraModelRoots)
-                {
-                    if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
-                        searchRoots.Add(root);
-                }
-            }
 
             foreach (string role in Roles)
             {
                 string id = roleIds[role];
-                string? source = null;
-                bool sourceIsLocal = false;
-                foreach (string root in searchRoots)
-                {
-                    source = FindModel(root, id);
-                    if (source != null)
-                    {
-                        sourceIsLocal = Path.GetFullPath(source).StartsWith(fullModelsRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                            || string.Equals(Path.GetFullPath(Path.GetDirectoryName(source)!), fullModelsRoot, StringComparison.Ordinal);
-                        break;
-                    }
-                }
+                string? source = FindModel(models, id);
                 if (source == null)
                 {
-                    AppLog.Warn($"FlatLayout: 未找到本地模型 {id}，将在运行时尝试共享模型目录");
-                    continue;
+                    AppLog.Warn($"FlatLayout: 找不到模型 {id}");
+                    return null;
                 }
 
                 string roleDir = Path.Combine(models, role);
@@ -113,7 +84,7 @@ internal static class FlatLayout
                         return null;
                     }
                     File.WriteAllBytes(target, plain);
-                    if (sourceIsLocal && !SamePath(source, target)) File.Delete(source);
+                    if (!SamePath(source, target)) File.Delete(source);
                 }
                 else if (!IsDnni(ReadHead(source, 8)))
                 {
@@ -122,10 +93,7 @@ internal static class FlatLayout
                 }
                 else if (!SamePath(source, target))
                 {
-                    if (sourceIsLocal)
-                        File.Move(source, target, overwrite: true);
-                    else
-                        File.Copy(source, target, overwrite: true);
+                    File.Move(source, target, overwrite: true);
                 }
             }
 
@@ -142,26 +110,8 @@ internal static class FlatLayout
                 ["vocoder"] = roleIds["vocoder"],
                 ["acoustic"] = roleIds["acoustic"],
             };
-            if (config["styles"] is JArray styles)
-            {
-                doc["styles"] = styles.DeepClone();
-                manifest.Styles = styles
-                    .OfType<JObject>()
-                    .Select(item => new SynthV2Style
-                    {
-                        Name = (string?)item["name"] ?? string.Empty,
-                        Data = (string?)item["data"] ?? string.Empty,
-                    })
-                    .Where(item => !string.IsNullOrEmpty(item.Name))
-                    .ToList();
-            }
-            if ((string?)config["f0_style"] is { Length: > 0 } f0Style)
-                doc["f0_style"] = f0Style;
-            if ((string?)config["duration_style"] is { Length: > 0 } durationStyle)
-                doc["duration_style"] = durationStyle;
-
             string docPath = Path.Combine(dir, "opensv-voice.json");
-            File.WriteAllText(docPath, doc.ToString(), Encoding.UTF8);
+            File.WriteAllText(docPath, doc.ToString());
             return docPath;
         }
         catch (Exception e)
@@ -315,10 +265,6 @@ internal static class FlatLayout
 
     private static void ApplyMetadata(SynthV2Voice manifest, JObject config)
     {
-        if ((string.IsNullOrWhiteSpace(manifest.Name) || manifest.Name == "Unknown") && (string?)config["name"] is { Length: > 0 } name)
-            manifest.Name = name;
-        if (string.IsNullOrWhiteSpace(manifest.Version) && (string?)config["version"] is { Length: > 0 } version)
-            manifest.Version = version;
         if ((string?)config["vendor"] is { Length: > 0 } vendor) manifest.Vendor = vendor;
         if ((string?)config["language"] is { Length: > 0 } language) manifest.Language = language;
         if ((string?)config["phoneset"] is { Length: > 0 } phoneset) manifest.Phoneset = phoneset;
