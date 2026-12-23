@@ -10,6 +10,7 @@
 
     <ItemGroup>
         <AssemblyMetadata Include="VersionLyrics" Value="$(VersionLyrics)"/>
+        <InternalsVisibleTo Include="OpenUtau.Unified.Tests"/>
     </ItemGroup>
 
     <ItemGroup>
