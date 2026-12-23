@@ -67,6 +67,22 @@ namespace OpenUtau.Core {
             if (Singers.ContainsKey(name)) {
                 return Singers[name];
             }
+            // Fallback for SynthV / Vocaloid singers whose Id is a full path or prefixed path
+            // when projects store display names or folder basenames (e.g. "GUMI AI").
+            if (!string.IsNullOrWhiteSpace(name)) {
+                string leaf = Path.GetFileName(name.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                foreach (var singer in Singers.Values) {
+                    if (string.Equals(singer.Name, name, StringComparison.OrdinalIgnoreCase)) {
+                        return singer;
+                    }
+                    if (!string.IsNullOrEmpty(leaf) && !string.IsNullOrEmpty(singer.Location)) {
+                        string singerLeaf = Path.GetFileName(singer.Location.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                        if (string.Equals(singerLeaf, leaf, StringComparison.OrdinalIgnoreCase)) {
+                            return singer;
+                        }
+                    }
+                }
+            }
             return null;
         }
 
