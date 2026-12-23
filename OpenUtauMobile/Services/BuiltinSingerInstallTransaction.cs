@@ -6,8 +6,12 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using OpenSV.SynthV2;
 using OpenUtau.Classic;
 using OpenUtau.Core;
+using OpenUtau.Core.SynthV;
 using OpenUtauMobile.Helpers;
 using OpenUtauMobile.Services.SingerPlugins;
 
@@ -68,26 +72,16 @@ namespace OpenUtauMobile.Services
                 }
                 else if (installer.Id == "builtin:synthv-pkg")
                 {
+                    await InstallSynthVPackageAsync(source, token);
+                }
+                else if (installer.Id == "builtin:vocaloid-pkg")
+                {
                     string fileName = Path.GetFileName(source);
-
-                    string ext = Path.GetExtension(source).ToLowerInvariant();
-                    string folderName = Path.GetFileNameWithoutExtension(source);
-                    if (string.IsNullOrWhiteSpace(folderName))
-                    {
-                        folderName = "SynthVBank";
-                    }
+                    string folderName = SanitizeFolderName(Path.GetFileNameWithoutExtension(source), "VocaloidBank");
                     string bankDir = Path.Combine(payload, folderName);
                     Directory.CreateDirectory(bankDir);
-
-                    if (ext == ".sfpk")
-                    {
-                        await ExtractSynthVFlatPackageAsync(source, bankDir, fileName, token);
-                    }
-                    else
-                    {
-                        await CopyAsync(source, Path.Combine(bankDir, fileName), token);
-                        progress.Report((70, fileName));
-                    }
+                    await CopyAsync(source, Path.Combine(bankDir, fileName), token);
+                    progress.Report((70, fileName));
                 }
                 else
                 {
@@ -98,7 +92,8 @@ namespace OpenUtauMobile.Services
                 {
                     try
                     {
-                        await PublishAsync(installer.IsArchive || installer.Id == "builtin:synthv-pkg", token);
+                        bool overwrite = installer.IsArchive || installer.Id == "builtin:synthv-pkg" || installer.Id == "builtin:vocaloid-pkg";
+                        await PublishAsync(overwrite, token);
                         token.ThrowIfCancellationRequested();
                         await ServiceHub.FlushFileSystemAsync();
                         token.ThrowIfCancellationRequested();
@@ -139,11 +134,44 @@ namespace OpenUtauMobile.Services
             }
         }
 
-        private async Task ExtractSynthVFlatPackageAsync(string source, string bankDir, string fallbackName, CancellationToken token)
+        private async Task InstallSynthVPackageAsync(string source, CancellationToken token)
+        {
+            string fileName = Path.GetFileName(source);
+            string ext = Path.GetExtension(source).ToLowerInvariant();
+            string fallbackFolder = SanitizeFolderName(Path.GetFileNameWithoutExtension(source), "SynthVBank");
+
+            if (ext == ".dnni")
+            {
+                string modelsDir = Path.Combine(payload, "models");
+                Directory.CreateDirectory(modelsDir);
+                await CopyAsync(source, Path.Combine(modelsDir, fileName), token);
+                progress.Report((70, fileName));
+                return;
+            }
+
+            string bankDir = Path.Combine(payload, fallbackFolder);
+            Directory.CreateDirectory(bankDir);
+
+            if (ext == ".sfpk")
+            {
+                await InstallSynthVFlatAsync(source, bankDir, fileName, token);
+            }
+            else if (ext == ".svpk")
+            {
+                await InstallSynthVSvpkAsync(source, bankDir, fileName, token);
+            }
+            else
+            {
+                await CopyAsync(source, Path.Combine(bankDir, fileName), token);
+                progress.Report((70, fileName));
+            }
+        }
+
+        private async Task InstallSynthVFlatAsync(string source, string bankDir, string fallbackName, CancellationToken token)
         {
             try
             {
-                using ZipArchive archive = ZipFile.OpenRead(source);
+                using ZipArchive archive = OpenPackageZip(source);
                 int total = Math.Max(1, archive.Entries.Count);
                 int done = 0;
                 foreach (ZipArchiveEntry entry in archive.Entries)
@@ -161,14 +189,222 @@ namespace OpenUtauMobile.Services
                     await using FileStream output = new(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
                     await input.CopyToAsync(output, token);
                     done++;
-                    progress.Report((done * 70d / total, entryPath));
+                    progress.Report((done * 60d / total, entryPath));
                 }
             }
             catch (InvalidDataException)
             {
                 await CopyAsync(source, Path.Combine(bankDir, fallbackName), token);
                 progress.Report((70, fallbackName));
+                return;
             }
+
+            var manifest = new SynthV2Voice
+            {
+                Format = "sfpk",
+                Language = "japanese",
+                Phoneset = "romaji",
+            };
+
+            string configPath = Path.Combine(bankDir, "config.json");
+            if (File.Exists(configPath))
+            {
+                try
+                {
+                    var config = JObject.Parse(await File.ReadAllTextAsync(configPath, Encoding.UTF8, token));
+                    if ((string?)config["name"] is { Length: > 0 } name) manifest.Name = name;
+                    if ((string?)config["version"] is { Length: > 0 } version) manifest.Version = version;
+                    if (config["models"] is JArray modelArray)
+                    {
+                        manifest.Models = modelArray.Select(v => (string?)v)
+                            .Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!).ToList();
+                    }
+                    if (config["phonesets"] is JArray phoneArray)
+                    {
+                        foreach (var value in phoneArray)
+                        {
+                            var p = (string?)value;
+                            if (string.IsNullOrWhiteSpace(p)) continue;
+                            var lang = p.Split('-')[0];
+                            if (!manifest.SupportLanguages.Contains(lang)) manifest.SupportLanguages.Add(lang);
+                        }
+                        if (manifest.SupportLanguages.Count > 0)
+                            manifest.Language = manifest.SupportLanguages[0];
+                    }
+                }
+                catch
+                {
+                    // Fall back to info.nofs / voice.nofs metadata in FlatLayout.Ensure.
+                }
+            }
+
+            if (FlatLayout.Ensure(bankDir, manifest, CollectSynthVModelRoots()) is null)
+            {
+                throw new InvalidDataException("无法准备 SynthV Flat 声库配置（缺少 info.nofs / voice.nofs 或模型配置无效）。");
+            }
+
+            await File.WriteAllTextAsync(
+                Path.Combine(bankDir, "voice.json"),
+                JsonConvert.SerializeObject(manifest, Formatting.Indented),
+                Encoding.UTF8,
+                token);
+
+            string targetFolder = SanitizeFolderName(manifest.Name, Path.GetFileName(bankDir));
+            string finalDir = Path.Combine(payload, targetFolder);
+            if (!string.Equals(Path.GetFullPath(bankDir), Path.GetFullPath(finalDir), PathComparison) && !Directory.Exists(finalDir))
+            {
+                Directory.Move(bankDir, finalDir);
+            }
+
+            progress.Report((70, manifest.Name));
+        }
+
+        private async Task InstallSynthVSvpkAsync(string source, string bankDir, string fallbackName, CancellationToken token)
+        {
+            using ZipArchive archive = OpenPackageZip(source);
+            ZipArchiveEntry? voiceEntry = archive.GetEntry("voice.nofs");
+            if (voiceEntry == null)
+            {
+                await CopyAsync(source, Path.Combine(bankDir, fallbackName), token);
+                progress.Report((70, fallbackName));
+                return;
+            }
+
+            string productName = "", vendorName = "", versionString = "";
+            if (archive.GetEntry("package-config") is { } configEntry)
+            {
+                try
+                {
+                    using var reader = new StreamReader(configEntry.Open(), Encoding.UTF8);
+                    var config = JObject.Parse(await reader.ReadToEndAsync(token));
+                    productName = (string?)config["productName"] ?? "";
+                    vendorName = (string?)config["vendorName"] ?? "";
+                    versionString = (string?)config["versionString"] ?? "";
+                }
+                catch
+                {
+                    // Fallback to NOFS metadata.
+                }
+            }
+
+            string voiceNofsPath = Path.Combine(bankDir, "voice.nofs");
+            await using (Stream input = voiceEntry.Open())
+            await using (FileStream output = new(voiceNofsPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+            {
+                await input.CopyToAsync(output, token);
+            }
+            progress.Report((40, "voice.nofs"));
+
+            foreach (ZipArchiveEntry entry in archive.Entries)
+            {
+                token.ThrowIfCancellationRequested();
+                string entryName = entry.FullName.Replace('\\', '/');
+                if (entryName.Contains('/') || !SynthVImageFiles.IsKnownImageFile(entryName)) continue;
+                string dest = Resolve(bankDir, entryName);
+                await using Stream input = entry.Open();
+                await using FileStream output = new(dest, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
+                await input.CopyToAsync(output, token);
+            }
+
+            using var nofs = NofsContainer.Open(voiceNofsPath);
+            var meta = nofs.ReadMetadata();
+            var manifest = new SynthV2Voice
+            {
+                Name = !string.IsNullOrWhiteSpace(productName) ? productName : meta.GetValueOrDefault(".name", Path.GetFileName(bankDir)),
+                Vendor = !string.IsNullOrWhiteSpace(meta.GetValueOrDefault(".vendor", "")) ? meta[".vendor"] : vendorName,
+                Language = meta.GetValueOrDefault(".language", "japanese"),
+                Phoneset = meta.GetValueOrDefault(".phoneset", "romaji"),
+                Version = !string.IsNullOrWhiteSpace(meta.GetValueOrDefault(".version", "")) ? meta[".version"] : versionString,
+                Container = "voice.nofs",
+            };
+            if (meta.TryGetValue(".multi", out var multi))
+                manifest.SupportLanguages = multi.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+            if (meta.TryGetValue(".timbre_styles", out var styles))
+                manifest.Styles = styles.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(s => new SynthV2Style { Name = s }).ToList();
+
+            await File.WriteAllTextAsync(
+                Path.Combine(bankDir, "voice.json"),
+                JsonConvert.SerializeObject(manifest, Formatting.Indented),
+                Encoding.UTF8,
+                token);
+
+            string targetFolder = SanitizeFolderName(manifest.Name, Path.GetFileName(bankDir));
+            string finalDir = Path.Combine(payload, targetFolder);
+            if (!string.Equals(Path.GetFullPath(bankDir), Path.GetFullPath(finalDir), PathComparison) && !Directory.Exists(finalDir))
+            {
+                Directory.Move(bankDir, finalDir);
+            }
+
+            progress.Report((70, manifest.Name));
+        }
+
+        private static IEnumerable<string> CollectSynthVModelRoots()
+        {
+            var roots = new List<string>();
+            void AddIfExists(string? dir)
+            {
+                if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) && !roots.Contains(dir, StringComparer.Ordinal))
+                    roots.Add(dir);
+            }
+
+            AddIfExists(Environment.GetEnvironmentVariable("OPENSVMODELS"));
+            foreach (string? baseRoot in new[] { PathManager.Inst.SingersPath, PathManager.Inst.SingersInstallPath })
+            {
+                if (string.IsNullOrWhiteSpace(baseRoot) || !Directory.Exists(baseRoot)) continue;
+                AddIfExists(Path.Combine(baseRoot, "models"));
+                try
+                {
+                    foreach (string sub in Directory.EnumerateDirectories(baseRoot))
+                    {
+                        AddIfExists(Path.Combine(sub, "models"));
+                    }
+                }
+                catch
+                {
+                    // Ignore inaccessible directories.
+                }
+            }
+            return roots;
+        }
+
+        private static ZipArchive OpenPackageZip(string path)
+        {
+            var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
+            {
+                var head = new byte[(int)Math.Min(file.Length, 1 << 20)];
+                int read = file.Read(head, 0, head.Length);
+                int offset = -1;
+                for (int i = 0; i + 4 <= read; i++)
+                {
+                    if (head[i] == (byte)'P' && head[i + 1] == (byte)'K'
+                        && head[i + 2] == 3 && head[i + 3] == 4)
+                    {
+                        offset = i;
+                        break;
+                    }
+                }
+                if (offset < 0) throw new InvalidDataException("Not a valid zip archive.");
+                return new ZipArchive(new SliceStream(file, offset), ZipArchiveMode.Read);
+            }
+            catch
+            {
+                file.Dispose();
+                throw;
+            }
+        }
+
+        private static string SanitizeFolderName(string? name, string fallback)
+        {
+            if (string.IsNullOrWhiteSpace(name) || name == "Unknown") return fallback;
+            char[] invalid = Path.GetInvalidFileNameChars();
+            var builder = new StringBuilder();
+            foreach (char c in name.Trim())
+                builder.Append(invalid.Contains(c) || c < 0x20 ? '_' : c);
+            string result = builder.ToString().Trim(' ', '.');
+            if (string.IsNullOrEmpty(result)) return fallback;
+            return result.Length > 80 ? result[..80] : result;
         }
 
         /// <summary>逐项合并到原目录，保留上游覆盖已有文件而不删除无关文件的行为。</summary>
