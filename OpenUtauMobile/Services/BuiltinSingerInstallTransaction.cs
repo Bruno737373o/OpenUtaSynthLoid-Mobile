@@ -1,23 +1,25 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using OpenSV.SynthV2;
 using OpenUtau.Classic;
 using OpenUtau.Core;
 using OpenUtau.Core.SynthV;
+using OpenUtau.Core.Vocaloid;
 using OpenUtauMobile.Helpers;
 using OpenUtauMobile.Services.SingerPlugins;
+using SharpCompress.Archives;
+using SharpCompress.Common;
+using SharpCompress.Readers;
 
 namespace OpenUtauMobile.Services
 {
-    /// <summary>内置安装的临时解包和可撤销发布；不改变上游归档布局与配置生成规则。</summary>
+    /// <summary>内置安装的临时解包和可撤销发布；支持 UTAU/DiffSinger/ENUNU/Vogen/NEUTRINO/SynthV1/Flat/SynthV2/Vocaloid4/Vocaloid6。</summary>
     internal sealed class BuiltinSingerInstallTransaction
     {
         private readonly string id = Guid.NewGuid().ToString("N");
@@ -30,7 +32,6 @@ namespace OpenUtauMobile.Services
         private readonly IProgress<(double Percent, string Message)> progress;
         private bool preserveWorkspace;
 
-        /// <summary>仅记录本会话已经替换的文件，原件只用于安装取消或失败时恢复。</summary>
         private sealed record FileChange(string Path, string? Original, FileAttributes Attributes, DateTime LastWriteTime)
         {
             public bool Applied { get; set; }
@@ -51,49 +52,17 @@ namespace OpenUtauMobile.Services
             try
             {
                 Directory.CreateDirectory(payload);
-                if (installer.IsArchive)
-                {
-                    await Task.Run(() =>
-                    {
-                        bool first = true;
-                        new VoicebankInstaller(payload, (percent, message) =>
-                        {
-                            token.ThrowIfCancellationRequested();
-                            if (!first) Resolve(payload, message.Replace('\\', '/'));
-                            first = false;
-                            progress.Report((percent * 0.7, message));
-                        }, archiveEncoding, textEncoding).Install(source, singerType);
-                        token.ThrowIfCancellationRequested();
-                    }, token);
-                }
-                else if (installer.Id == "builtin:vogen")
-                {
-                    await CopyAsync(source, Path.Combine(payload, Path.GetFileName(source)), token);
-                }
-                else if (installer.Id == "builtin:synthv-pkg")
-                {
-                    await InstallSynthVPackageAsync(source, token);
-                }
-                else if (installer.Id == "builtin:vocaloid-pkg")
-                {
-                    string fileName = Path.GetFileName(source);
-                    string folderName = SanitizeFolderName(Path.GetFileNameWithoutExtension(source), "VocaloidBank");
-                    string bankDir = Path.Combine(payload, folderName);
-                    Directory.CreateDirectory(bankDir);
-                    await CopyAsync(source, Path.Combine(bankDir, fileName), token);
-                    progress.Report((70, fileName));
-                }
-                else
-                {
-                    throw new InvalidOperationException("未知的内置安装器。");
-                }
+                await StagePayloadAsync(installer, source, singerType, archiveEncoding, textEncoding, payload, progress, token);
                 token.ThrowIfCancellationRequested();
+
+                bool allowOverwrite = installer.IsArchive
+                    || installer.Id is "builtin:synthv-pkg" or "builtin:vocaloid-pkg";
+
                 await SingerDiscoveryService.Instance.WithCatalogLockAsync(async () =>
                 {
                     try
                     {
-                        bool overwrite = installer.IsArchive || installer.Id == "builtin:synthv-pkg" || installer.Id == "builtin:vocaloid-pkg";
-                        await PublishAsync(overwrite, token);
+                        await PublishAsync(allowOverwrite, token);
                         token.ThrowIfCancellationRequested();
                         await ServiceHub.FlushFileSystemAsync();
                         token.ThrowIfCancellationRequested();
@@ -106,7 +75,6 @@ namespace OpenUtauMobile.Services
                         }
                         catch (Exception rollbackFailure)
                         {
-                            // 保留仍可能含原件的会话，避免回滚失败后销毁恢复资料。
                             preserveWorkspace = true;
                             throw new AggregateException($"{L.S("SingerSetup.RollbackFailed")}\n{workspace}", failure, rollbackFailure);
                         }
@@ -134,31 +102,149 @@ namespace OpenUtauMobile.Services
             }
         }
 
-        private async Task InstallSynthVPackageAsync(string source, CancellationToken token)
+        /// <summary>Stages any supported built-in voicebank package into <paramref name="stagingRoot"/> (exposed internally for unit tests).</summary>
+        internal static async Task StagePayloadAsync(
+            BuiltinSingerInstaller installer,
+            string source,
+            string singerType,
+            Encoding archiveEncoding,
+            Encoding textEncoding,
+            string stagingRoot,
+            IProgress<(double Percent, string Message)> progress,
+            CancellationToken token)
         {
-            string fileName = Path.GetFileName(source);
-            string ext = Path.GetExtension(source).ToLowerInvariant();
-            string fallbackFolder = SanitizeFolderName(Path.GetFileNameWithoutExtension(source), "SynthVBank");
+            Directory.CreateDirectory(stagingRoot);
 
-            if (ext == ".dnni")
+            // Auto-route direct single-file SynthV / Vocaloid installer packages regardless of chosen entry.
+            string sourceExt = Path.GetExtension(source).ToLowerInvariant();
+            if (sourceExt is ".svpk" or ".sfpk" or ".nofs" or ".dnni")
             {
-                string modelsDir = Path.Combine(payload, "models");
-                Directory.CreateDirectory(modelsDir);
-                await CopyAsync(source, Path.Combine(modelsDir, fileName), token);
-                progress.Report((70, fileName));
+                await StageSynthVPackageAsync(source, stagingRoot, progress, token);
+                return;
+            }
+            if (sourceExt is ".ddb" or ".ddi" or ".vvd" or ".vdb" or ".v6" or ".v6db" or ".vvoice" or ".v6voice")
+            {
+                await StageVocaloidPackageAsync(source, stagingRoot, progress, token);
                 return;
             }
 
-            string bankDir = Path.Combine(payload, fallbackFolder);
+            if (installer.Id == "builtin:synthv")
+            {
+                await ExtractCleanArchiveAsync(source, stagingRoot, "SynthVBank", archiveEncoding, progress, token);
+                await NormalizeStagedSynthVDirectoriesAsync(stagingRoot, progress, token);
+            }
+            else if (installer.Id == "builtin:vocaloid")
+            {
+                await ExtractCleanArchiveAsync(source, stagingRoot, "VocaloidBank", archiveEncoding, progress, token);
+                NormalizeStagedVocaloidDirectories(stagingRoot);
+            }
+            else if (installer.IsArchive)
+            {
+                string? detectedKind = DetectArchivePayloadKind(source, archiveEncoding);
+                if (detectedKind == "synthv")
+                {
+                    await ExtractCleanArchiveAsync(source, stagingRoot, "SynthVBank", archiveEncoding, progress, token);
+                    await NormalizeStagedSynthVDirectoriesAsync(stagingRoot, progress, token);
+                }
+                else if (detectedKind == "vocaloid")
+                {
+                    await ExtractCleanArchiveAsync(source, stagingRoot, "VocaloidBank", archiveEncoding, progress, token);
+                    NormalizeStagedVocaloidDirectories(stagingRoot);
+                }
+                else
+                {
+                    await Task.Run(() =>
+                    {
+                        bool first = true;
+                        new VoicebankInstaller(stagingRoot, (percent, message) =>
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (!first) Resolve(stagingRoot, message.Replace('\\', '/'));
+                            first = false;
+                            progress.Report((percent * 0.7, message));
+                        }, archiveEncoding, textEncoding).Install(source, singerType);
+                        token.ThrowIfCancellationRequested();
+                    }, token);
+                }
+            }
+            else if (installer.Id == "builtin:vogen")
+            {
+                await CopyAsync(source, Path.Combine(stagingRoot, Path.GetFileName(source)), token);
+                progress.Report((70, Path.GetFileName(source)));
+            }
+            else if (installer.Id == "builtin:synthv-pkg")
+            {
+                await StageSynthVPackageAsync(source, stagingRoot, progress, token);
+            }
+            else if (installer.Id == "builtin:vocaloid-pkg")
+            {
+                await StageVocaloidPackageAsync(source, stagingRoot, progress, token);
+            }
+            else
+            {
+                throw new InvalidOperationException($"未知的内置安装器：{installer.Id}");
+            }
+        }
+
+        private static async Task StageSynthVPackageAsync(
+            string source,
+            string stagingRoot,
+            IProgress<(double Percent, string Message)> progress,
+            CancellationToken token)
+        {
+            string fileName = Path.GetFileName(source);
+            string ext = Path.GetExtension(source).ToLowerInvariant();
+            string folderName = SanitizeFolderName(Path.GetFileNameWithoutExtension(source), "SynthVBank");
+            string bankDir = Path.Combine(stagingRoot, folderName);
             Directory.CreateDirectory(bankDir);
 
-            if (ext == ".sfpk")
+            if (ext == ".svpk")
             {
-                await InstallSynthVFlatAsync(source, bankDir, fileName, token);
+                var manifest = await SynthVLayoutBridge.ExtractSvpkAsync(source, bankDir, progress, token);
+                RenameToManifestFolderIfSafe(stagingRoot, bankDir, manifest.Name);
             }
-            else if (ext == ".svpk")
+            else if (ext == ".sfpk")
             {
-                await InstallSynthVSvpkAsync(source, bankDir, fileName, token);
+                var manifest = await SynthVLayoutBridge.ExtractSfpkAsync(source, bankDir, progress, token);
+                RenameToManifestFolderIfSafe(stagingRoot, bankDir, manifest.Name);
+            }
+            else if (ext == ".nofs")
+            {
+                string destNofs = Path.Combine(bankDir, "voice.nofs");
+                await CopyAsync(source, destNofs, token);
+                try
+                {
+                    using var nofs = SynthVNofsContainer.Open(destNofs);
+                    var meta = nofs.ReadMetadata();
+                    var manifest = new SynthVVoice
+                    {
+                        Name = meta.GetValueOrDefault(".name", folderName),
+                        Vendor = meta.GetValueOrDefault(".vendor", string.Empty),
+                        Language = meta.GetValueOrDefault(".language", "japanese"),
+                        Phoneset = meta.GetValueOrDefault(".phoneset", "romaji"),
+                        Version = meta.GetValueOrDefault(".version", string.Empty),
+                        Container = "voice.nofs",
+                    };
+                    File.WriteAllText(
+                        Path.Combine(bankDir, "voice.json"),
+                        JsonConvert.SerializeObject(manifest, Formatting.Indented),
+                        Encoding.UTF8);
+                }
+                catch
+                {
+                    // Raw NOFS fallback still discoverable via voice.nofs.
+                }
+                progress.Report((70, fileName));
+            }
+            else if (ext == ".dnni")
+            {
+                // Install standalone shared SynthV Flat / SV2 .dnni model into shared Singers/models/{role}/{id}.dnni
+                // (decrypted from Flat AES envelope if needed) instead of creating a broken fake singer folder.
+                Directory.Delete(bankDir, true);
+                string sharedModelsRoot = Path.Combine(stagingRoot, "models");
+                Directory.CreateDirectory(sharedModelsRoot);
+                SynthVLayoutBridge.InstallSharedDnniModel(source, sharedModelsRoot);
+                progress.Report((70, fileName));
             }
             else
             {
@@ -167,244 +253,326 @@ namespace OpenUtauMobile.Services
             }
         }
 
-        private async Task InstallSynthVFlatAsync(string source, string bankDir, string fallbackName, CancellationToken token)
+        private static async Task StageVocaloidPackageAsync(
+            string source,
+            string stagingRoot,
+            IProgress<(double Percent, string Message)> progress,
+            CancellationToken token)
         {
-            try
+            string fileName = Path.GetFileName(source);
+            string ext = Path.GetExtension(source).ToLowerInvariant();
+            string folderName = SanitizeFolderName(Path.GetFileNameWithoutExtension(source), "VocaloidBank");
+            string bankDir = Path.Combine(stagingRoot, folderName);
+            Directory.CreateDirectory(bankDir);
+
+            await CopyAsync(source, Path.Combine(bankDir, fileName), token);
+
+            bool isV6 = ext is ".v6" or ".v6db" or ".vvoice" or ".v6voice" or ".onnx";
+            var manifest = new JObject
             {
-                using ZipArchive archive = OpenPackageZip(source);
-                int total = Math.Max(1, archive.Entries.Count);
+                ["name"] = folderName,
+                ["engine"] = isV6 ? "vocaloid6" : "vocaloid4",
+                ["vendor"] = isV6 ? "Vocaloid 6" : "Vocaloid 4",
+                ["version"] = isV6 ? "6.0" : "4.0",
+                ["language"] = "ja",
+            };
+            File.WriteAllText(
+                Path.Combine(bankDir, "vocaloid.json"),
+                manifest.ToString(Formatting.Indented),
+                Encoding.UTF8);
+
+            progress.Report((70, fileName));
+        }
+
+        /// <summary>Extracts a SynthV or Vocaloid archive without creating spurious UTAU character.txt/yaml files.</summary>
+        private static async Task ExtractCleanArchiveAsync(
+            string archivePath,
+            string stagingRoot,
+            string fallbackFolder,
+            Encoding archiveEncoding,
+            IProgress<(double Percent, string Message)> progress,
+            CancellationToken token)
+        {
+            await Task.Run(() =>
+            {
+                var readerOptions = new ReaderOptions
+                {
+                    ArchiveEncoding = new ArchiveEncoding { Forced = archiveEncoding },
+                };
+                var extractionOptions = new ExtractionOptions { Overwrite = true };
+                using var stream = File.OpenRead(archivePath);
+                using var archive = ArchiveFactory.OpenArchive(stream, readerOptions);
+                var entries = archive.Entries.Where(e => !string.IsNullOrEmpty(e.Key)).ToList();
+
+                // If archive has files at root (no single enclosing directory), wrap in a folder named after archive.
+                bool hasRootFiles = entries.Any(e => !e.IsDirectory && !e.Key!.Contains('/') && !e.Key.Contains('\\'));
+                string extractRoot = hasRootFiles
+                    ? Path.Combine(stagingRoot, SanitizeFolderName(Path.GetFileNameWithoutExtension(archivePath), fallbackFolder))
+                    : stagingRoot;
+                Directory.CreateDirectory(extractRoot);
+
+                int total = Math.Max(1, entries.Count);
                 int done = 0;
-                foreach (ZipArchiveEntry entry in archive.Entries)
+                foreach (var entry in entries)
                 {
                     token.ThrowIfCancellationRequested();
-                    string entryPath = entry.FullName.Replace('\\', '/');
-                    if (string.IsNullOrEmpty(entryPath) || entryPath.EndsWith('/'))
-                    {
-                        done++;
-                        continue;
-                    }
-                    string destination = Resolve(bankDir, entryPath);
-                    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                    await using Stream input = entry.Open();
-                    await using FileStream output = new(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
-                    await input.CopyToAsync(output, token);
+                    string fixedKey = entry.Key!.Replace('\\', '/').TrimStart('/');
                     done++;
-                    progress.Report((done * 60d / total, entryPath));
+                    if (string.IsNullOrEmpty(fixedKey) || entry.IsDirectory) continue;
+                    string dest = Resolve(extractRoot, fixedKey);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    entry.WriteToFile(dest, extractionOptions);
+                    progress.Report((done * 70.0 / total, fixedKey));
                 }
-            }
-            catch (InvalidDataException)
-            {
-                await CopyAsync(source, Path.Combine(bankDir, fallbackName), token);
-                progress.Report((70, fallbackName));
-                return;
-            }
-
-            var manifest = new SynthV2Voice
-            {
-                Format = "sfpk",
-                Language = "japanese",
-                Phoneset = "romaji",
-            };
-
-            string configPath = Path.Combine(bankDir, "config.json");
-            if (File.Exists(configPath))
-            {
-                try
-                {
-                    var config = JObject.Parse(await File.ReadAllTextAsync(configPath, Encoding.UTF8, token));
-                    if ((string?)config["name"] is { Length: > 0 } name) manifest.Name = name;
-                    if ((string?)config["version"] is { Length: > 0 } version) manifest.Version = version;
-                    if (config["models"] is JArray modelArray)
-                    {
-                        manifest.Models = modelArray.Select(v => (string?)v)
-                            .Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!).ToList();
-                    }
-                    if (config["phonesets"] is JArray phoneArray)
-                    {
-                        foreach (var value in phoneArray)
-                        {
-                            var p = (string?)value;
-                            if (string.IsNullOrWhiteSpace(p)) continue;
-                            var lang = p.Split('-')[0];
-                            if (!manifest.SupportLanguages.Contains(lang)) manifest.SupportLanguages.Add(lang);
-                        }
-                        if (manifest.SupportLanguages.Count > 0)
-                            manifest.Language = manifest.SupportLanguages[0];
-                    }
-                }
-                catch
-                {
-                    // Fall back to info.nofs / voice.nofs metadata in FlatLayout.Ensure.
-                }
-            }
-
-            if (FlatLayout.Ensure(bankDir, manifest, CollectSynthVModelRoots()) is null)
-            {
-                throw new InvalidDataException("无法准备 SynthV Flat 声库配置（缺少 info.nofs / voice.nofs 或模型配置无效）。");
-            }
-
-            await File.WriteAllTextAsync(
-                Path.Combine(bankDir, "voice.json"),
-                JsonConvert.SerializeObject(manifest, Formatting.Indented),
-                Encoding.UTF8,
-                token);
-
-            string targetFolder = SanitizeFolderName(manifest.Name, Path.GetFileName(bankDir));
-            string finalDir = Path.Combine(payload, targetFolder);
-            if (!string.Equals(Path.GetFullPath(bankDir), Path.GetFullPath(finalDir), PathComparison) && !Directory.Exists(finalDir))
-            {
-                Directory.Move(bankDir, finalDir);
-            }
-
-            progress.Report((70, manifest.Name));
+            }, token);
         }
 
-        private async Task InstallSynthVSvpkAsync(string source, string bankDir, string fallbackName, CancellationToken token)
+        private static readonly HashSet<string> SharedFlatBaseModelIds = new(StringComparer.OrdinalIgnoreCase)
         {
-            using ZipArchive archive = OpenPackageZip(source);
-            ZipArchiveEntry? voiceEntry = archive.GetEntry("voice.nofs");
-            if (voiceEntry == null)
-            {
-                await CopyAsync(source, Path.Combine(bankDir, fallbackName), token);
-                progress.Report((70, fallbackName));
-                return;
-            }
+            "2c233d8e9b19f1f4dc0276ba3a5542c1",
+            "35222088c37134c7629d6873c0386d8d",
+            "3f649ae6cb04ee4f7e9a7ed72ee29928",
+            "7b0ea690ada94b4484b50d9d64a21cae",
+            "dcee89442f69984189a5b2aedbf9f090",
+        };
 
-            string productName = "", vendorName = "", versionString = "";
-            if (archive.GetEntry("package-config") is { } configEntry)
-            {
-                try
-                {
-                    using var reader = new StreamReader(configEntry.Open(), Encoding.UTF8);
-                    var config = JObject.Parse(await reader.ReadToEndAsync(token));
-                    productName = (string?)config["productName"] ?? "";
-                    vendorName = (string?)config["vendorName"] ?? "";
-                    versionString = (string?)config["versionString"] ?? "";
-                }
-                catch
-                {
-                    // Fallback to NOFS metadata.
-                }
-            }
-
-            string voiceNofsPath = Path.Combine(bankDir, "voice.nofs");
-            await using (Stream input = voiceEntry.Open())
-            await using (FileStream output = new(voiceNofsPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-            {
-                await input.CopyToAsync(output, token);
-            }
-            progress.Report((40, "voice.nofs"));
-
-            foreach (ZipArchiveEntry entry in archive.Entries)
-            {
-                token.ThrowIfCancellationRequested();
-                string entryName = entry.FullName.Replace('\\', '/');
-                if (entryName.Contains('/') || !SynthVImageFiles.IsKnownImageFile(entryName)) continue;
-                string dest = Resolve(bankDir, entryName);
-                await using Stream input = entry.Open();
-                await using FileStream output = new(dest, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true);
-                await input.CopyToAsync(output, token);
-            }
-
-            using var nofs = NofsContainer.Open(voiceNofsPath);
-            var meta = nofs.ReadMetadata();
-            var manifest = new SynthV2Voice
-            {
-                Name = !string.IsNullOrWhiteSpace(productName) ? productName : meta.GetValueOrDefault(".name", Path.GetFileName(bankDir)),
-                Vendor = !string.IsNullOrWhiteSpace(meta.GetValueOrDefault(".vendor", "")) ? meta[".vendor"] : vendorName,
-                Language = meta.GetValueOrDefault(".language", "japanese"),
-                Phoneset = meta.GetValueOrDefault(".phoneset", "romaji"),
-                Version = !string.IsNullOrWhiteSpace(meta.GetValueOrDefault(".version", "")) ? meta[".version"] : versionString,
-                Container = "voice.nofs",
-            };
-            if (meta.TryGetValue(".multi", out var multi))
-                manifest.SupportLanguages = multi.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
-            if (meta.TryGetValue(".timbre_styles", out var styles))
-                manifest.Styles = styles.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                    .Select(s => new SynthV2Style { Name = s }).ToList();
-
-            await File.WriteAllTextAsync(
-                Path.Combine(bankDir, "voice.json"),
-                JsonConvert.SerializeObject(manifest, Formatting.Indented),
-                Encoding.UTF8,
-                token);
-
-            string targetFolder = SanitizeFolderName(manifest.Name, Path.GetFileName(bankDir));
-            string finalDir = Path.Combine(payload, targetFolder);
-            if (!string.Equals(Path.GetFullPath(bankDir), Path.GetFullPath(finalDir), PathComparison) && !Directory.Exists(finalDir))
-            {
-                Directory.Move(bankDir, finalDir);
-            }
-
-            progress.Report((70, manifest.Name));
-        }
-
-        private static IEnumerable<string> CollectSynthVModelRoots()
+        /// <summary>Inspects archive entry names to detect SynthV or Vocaloid installers chosen under a generic archive entry.</summary>
+        private static string? DetectArchivePayloadKind(string archivePath, Encoding archiveEncoding)
         {
-            var roots = new List<string>();
-            void AddIfExists(string? dir)
-            {
-                if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) && !roots.Contains(dir, StringComparer.Ordinal))
-                    roots.Add(dir);
-            }
-
-            AddIfExists(Environment.GetEnvironmentVariable("OPENSVMODELS"));
-            foreach (string? baseRoot in new[] { PathManager.Inst.SingersPath, PathManager.Inst.SingersInstallPath })
-            {
-                if (string.IsNullOrWhiteSpace(baseRoot) || !Directory.Exists(baseRoot)) continue;
-                AddIfExists(Path.Combine(baseRoot, "models"));
-                try
-                {
-                    foreach (string sub in Directory.EnumerateDirectories(baseRoot))
-                    {
-                        AddIfExists(Path.Combine(sub, "models"));
-                    }
-                }
-                catch
-                {
-                    // Ignore inaccessible directories.
-                }
-            }
-            return roots;
-        }
-
-        private static ZipArchive OpenPackageZip(string path)
-        {
-            var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
-                var head = new byte[(int)Math.Min(file.Length, 1 << 20)];
-                int read = file.Read(head, 0, head.Length);
-                int offset = -1;
-                for (int i = 0; i + 4 <= read; i++)
+                var readerOptions = new ReaderOptions
                 {
-                    if (head[i] == (byte)'P' && head[i + 1] == (byte)'K'
-                        && head[i + 2] == 3 && head[i + 3] == 4)
+                    ArchiveEncoding = new ArchiveEncoding { Forced = archiveEncoding },
+                };
+                using var stream = File.OpenRead(archivePath);
+                using var archive = ArchiveFactory.OpenArchive(stream, readerOptions);
+                bool hasUtauOrDs = false;
+                bool hasSynthVMarker = false;
+                bool hasConfigJson = false;
+                bool hasVocaloidMarker = false;
+
+                foreach (var entry in archive.Entries)
+                {
+                    if (entry.IsDirectory || string.IsNullOrEmpty(entry.Key)) continue;
+                    string fileName = Path.GetFileName(entry.Key.Replace('\\', '/'));
+                    if (string.IsNullOrEmpty(fileName)) continue;
+
+                    if (fileName.Equals("character.txt", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("oto.ini", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("dsconfig.yaml", StringComparison.OrdinalIgnoreCase))
                     {
-                        offset = i;
-                        break;
+                        hasUtauOrDs = true;
+                    }
+                    else if (fileName.Equals("info.nofs", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("voice.nofs", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("opensv-voice.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("package-config", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("voice.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".sfpk", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".svpk", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".dnni", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasSynthVMarker = true;
+                    }
+                    else if (fileName.Equals("config.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasConfigJson = true;
+                    }
+                    else if (fileName.Equals("vocaloid.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".ddb", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".ddi", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".vvd", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".vdb", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".vvoice", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v6", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v6db", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasVocaloidMarker = true;
                     }
                 }
-                if (offset < 0) throw new InvalidDataException("Not a valid zip archive.");
-                return new ZipArchive(new SliceStream(file, offset), ZipArchiveMode.Read);
+
+                if (hasSynthVMarker || (hasConfigJson && !hasUtauOrDs && !hasVocaloidMarker)) return "synthv";
+                if (hasVocaloidMarker) return "vocaloid";
+                return null;
             }
             catch
             {
-                file.Dispose();
-                throw;
+                return null;
             }
         }
 
-        private static string SanitizeFolderName(string? name, string fallback)
+        private static async Task NormalizeStagedSynthVDirectoriesAsync(
+            string stagingRoot,
+            IProgress<(double Percent, string Message)> progress,
+            CancellationToken token)
         {
-            if (string.IsNullOrWhiteSpace(name) || name == "Unknown") return fallback;
-            char[] invalid = Path.GetInvalidFileNameChars();
-            var builder = new StringBuilder();
-            foreach (char c in name.Trim())
-                builder.Append(invalid.Contains(c) || c < 0x20 ? '_' : c);
-            string result = builder.ToString().Trim(' ', '.');
-            if (string.IsNullOrEmpty(result)) return fallback;
-            return result.Length > 80 ? result[..80] : result;
+            // Support .zip archives that wrap a .svpk / .sfpk package file inside.
+            var wrappedPackages = Directory.EnumerateFiles(stagingRoot, "*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith(".svpk", StringComparison.OrdinalIgnoreCase)
+                    || f.EndsWith(".sfpk", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (string pkg in wrappedPackages)
+            {
+                token.ThrowIfCancellationRequested();
+                string dir = Path.GetDirectoryName(pkg)!;
+                string ext = Path.GetExtension(pkg).ToLowerInvariant();
+                SynthVVoice manifest = ext == ".svpk"
+                    ? await SynthVLayoutBridge.ExtractSvpkAsync(pkg, dir, progress, token)
+                    : await SynthVLayoutBridge.ExtractSfpkAsync(pkg, dir, progress, token);
+                File.Delete(pkg);
+                string? parent = Path.GetDirectoryName(dir);
+                if (!string.IsNullOrEmpty(parent) && !string.Equals(Path.GetFullPath(dir), Path.GetFullPath(stagingRoot), PathComparison))
+                {
+                    RenameToManifestFolderIfSafe(parent, dir, manifest.Name);
+                }
+            }
+
+            // If archive contains only shared base .dnni models (no voice.nofs / info.nofs / voice.json / config.json),
+            // decrypt & classify them into shared Singers/models/{role}/{id}.dnni so all split .sfpk banks share them!
+            var allFiles = Directory.EnumerateFiles(stagingRoot, "*", SearchOption.AllDirectories).ToList();
+            bool hasAnyVoiceMarker = allFiles.Any(f =>
+            {
+                string n = Path.GetFileName(f);
+                return n.Equals("voice.json", StringComparison.OrdinalIgnoreCase)
+                    || n.Equals("opensv-voice.json", StringComparison.OrdinalIgnoreCase)
+                    || n.Equals("config.json", StringComparison.OrdinalIgnoreCase)
+                    || n.EndsWith(".nofs", StringComparison.OrdinalIgnoreCase);
+            });
+            var allDnnis = allFiles.Where(f => f.EndsWith(".dnni", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (!hasAnyVoiceMarker && allDnnis.Count > 0)
+            {
+                string sharedModelsRoot = Path.Combine(stagingRoot, "models");
+                Directory.CreateDirectory(sharedModelsRoot);
+                foreach (string dnni in allDnnis)
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        SynthVLayoutBridge.InstallSharedDnniModel(dnni, sharedModelsRoot);
+                    }
+                    catch
+                    {
+                        // Skip non-DNNI or corrupted files in mixed archives.
+                    }
+                }
+                // Remove extracted wrapper folders outside stagingRoot/models/.
+                foreach (string dir in Directory.EnumerateDirectories(stagingRoot).ToList())
+                {
+                    if (!Path.GetFileName(dir).Equals("models", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Directory.Delete(dir, true);
+                    }
+                }
+                return;
+            }
+
+            // Also mirror any shared Flat base .dnni models found in mixed archives into stagingRoot/models/ so all split .sfpk singers can use them.
+            foreach (string dnni in allDnnis)
+            {
+                string id = Path.GetFileNameWithoutExtension(dnni);
+                if (SharedFlatBaseModelIds.Contains(id))
+                {
+                    try
+                    {
+                        string sharedModelsRoot = Path.Combine(stagingRoot, "models");
+                        Directory.CreateDirectory(sharedModelsRoot);
+                        SynthVLayoutBridge.InstallSharedDnniModel(dnni, sharedModelsRoot);
+                    }
+                    catch { /* non-fatal */ }
+                }
+            }
+
+            foreach (string dir in Directory.EnumerateDirectories(stagingRoot).ToList())
+            {
+                if (Path.GetFileName(dir).Equals("models", StringComparison.OrdinalIgnoreCase)) continue;
+                if (NormalizeSynthVDir(dir)) continue;
+                foreach (string sub in Directory.EnumerateDirectories(dir).ToList())
+                {
+                    NormalizeSynthVDir(sub);
+                }
+            }
+        }
+
+        private static bool NormalizeSynthVDir(string dir)
+        {
+            if (!Directory.Exists(dir)) return false;
+            bool hadVoiceJson = File.Exists(Path.Combine(dir, "voice.json"));
+            var voice = SynthVLayoutBridge.MaterializeUnpackedDirectory(dir);
+            if (voice == null) return false;
+
+            // Remove any accidental empty UTAU marker files so SynthV banks aren't duplicated as UTAU.
+            foreach (string spurious in new[] { "character.txt", "character.yaml" })
+            {
+                string p = Path.Combine(dir, spurious);
+                if (File.Exists(p))
+                {
+                    try { File.Delete(p); } catch { /* ignore */ }
+                }
+            }
+
+            string? parent = Path.GetDirectoryName(dir);
+            if (!string.IsNullOrEmpty(parent)
+                && (!hadVoiceJson || Path.GetFileName(dir).Contains("installer", StringComparison.OrdinalIgnoreCase)))
+            {
+                RenameToManifestFolderIfSafe(parent, dir, voice.Name);
+            }
+            return true;
+        }
+
+        private static void NormalizeStagedVocaloidDirectories(string stagingRoot)
+        {
+            foreach (string dir in Directory.EnumerateDirectories(stagingRoot))
+            {
+                // If user installed a Vocaloid archive containing only open WAV/ONNX files without a manifest,
+                // stamp a vocaloid.json so VocaloidBankReader recognizes it deterministically.
+                if (VocaloidBankReader.InspectBankDirectory(dir) != null) continue;
+                var files = Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).ToList();
+                bool hasOnnx = files.Any(f => f.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase));
+                bool hasWav = files.Any(f => f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase));
+                if (hasOnnx || hasWav)
+                {
+                    var manifest = new JObject
+                    {
+                        ["name"] = Path.GetFileName(dir),
+                        ["engine"] = hasOnnx ? "vocaloid6" : "vocaloid4",
+                        ["vendor"] = hasOnnx ? "Vocaloid 6" : "Vocaloid 4",
+                        ["version"] = hasOnnx ? "6.0" : "4.0",
+                        ["language"] = "ja",
+                    };
+                    File.WriteAllText(
+                        Path.Combine(dir, "vocaloid.json"),
+                        manifest.ToString(Formatting.Indented),
+                        Encoding.UTF8);
+                }
+            }
+        }
+
+        private static void RenameToManifestFolderIfSafe(string stagingRoot, string currentDir, string? displayName)
+        {
+            if (string.IsNullOrWhiteSpace(displayName)) return;
+            string desired = SanitizeFolderName(displayName, string.Empty);
+            if (string.IsNullOrWhiteSpace(desired)) return;
+            string desiredPath = Path.Combine(stagingRoot, desired);
+            if (string.Equals(Path.GetFullPath(currentDir), Path.GetFullPath(desiredPath), PathComparison)) return;
+            if (!Directory.Exists(desiredPath))
+            {
+                Directory.Move(currentDir, desiredPath);
+            }
+        }
+
+        private static string SanitizeFolderName(string? raw, string fallback)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return fallback;
+            var invalid = Path.GetInvalidFileNameChars();
+            var sb = new StringBuilder();
+            foreach (char c in raw.Trim())
+            {
+                sb.Append(invalid.Contains(c) || c < 0x20 ? '_' : c);
+            }
+            string cleaned = sb.ToString().Trim(' ', '.');
+            if (cleaned.Length > 80) cleaned = cleaned[..80];
+            return string.IsNullOrEmpty(cleaned) ? fallback : cleaned;
         }
 
         /// <summary>逐项合并到原目录，保留上游覆盖已有文件而不删除无关文件的行为。</summary>
@@ -452,7 +620,6 @@ namespace OpenUtauMobile.Services
             }
         }
 
-        /// <summary>回滚不使用已经取消的令牌，并继续尝试恢复其余文件；全部恢复后才能报告已取消。</summary>
         private async Task RollbackAsync()
         {
             progress.Report((-1, L.S("SingerSetup.RollingBack")));
@@ -479,7 +646,6 @@ namespace OpenUtauMobile.Services
                 }
                 catch (Exception exception) { failures.Add(exception); }
             }
-            // 临时发布文件也必须先移除，之后才能移除本会话创建的空目录。
             foreach (string temporary in temporaryFiles)
             {
                 try { if (File.Exists(temporary)) File.Delete(temporary); }
@@ -497,7 +663,6 @@ namespace OpenUtauMobile.Services
             await ServiceHub.FlushFileSystemAsync();
         }
 
-        /// <summary>按父子顺序登记新目录，回滚仅删除本会话创建的空目录。</summary>
         private void EnsureDirectory(string path)
         {
             if (Directory.Exists(path)) return;
@@ -506,7 +671,6 @@ namespace OpenUtauMobile.Services
             createdDirectories.Add(path);
         }
 
-        /// <summary>递归收集会话文件和目录，支持取消。</summary>
         private static void Collect(string root, List<string> files, List<string> directories, CancellationToken token)
         {
             foreach (string path in Directory.EnumerateFileSystemEntries(root))
@@ -521,7 +685,6 @@ namespace OpenUtauMobile.Services
             }
         }
 
-        /// <summary>限定所有发布和归档条目在对应根目录内。</summary>
         private static string Resolve(string root, string relative)
         {
             if (Path.IsPathRooted(relative) || relative.Contains(':')) throw new IOException("安装路径超出允许范围。");
@@ -533,7 +696,6 @@ namespace OpenUtauMobile.Services
 
         private static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-        /// <summary>异步复制支持在大文件中途取消，失败的临时文件由会话收尾清理。</summary>
         private static async Task CopyAsync(string source, string destination, CancellationToken token)
         {
             await using FileStream input = new(source, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);

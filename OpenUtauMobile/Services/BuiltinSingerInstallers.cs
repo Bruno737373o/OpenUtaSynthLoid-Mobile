@@ -11,11 +11,11 @@ namespace OpenUtauMobile.Services
     public sealed record BuiltinSingerInstaller(string Id, string DisplayName, string? SingerType,
         ImmutableArray<string> Extensions)
     {
-        /// <summary>Vogen 和 SynthV (.svpk/.sfpk/.dnni) 使用专用安装路径，其余入口使用编码向导。</summary>
+        /// <summary>Vogen、SynthV (.svpk/.sfpk/.dnni/.nofs) 和 Vocaloid 4/6 单文件使用专用安装路径，其余归档使用编码或专用解包。</summary>
         public bool IsArchive => SingerType != null;
     }
 
-    /// <summary>内置归档复用上游安装器；单文件安装遵循桌面的复制与冲突规则。</summary>
+    /// <summary>内置归档复用上游安装器；SynthV1/Flat/SV2 与 Vocaloid 4/6 使用各自专用解析与布局桥接。</summary>
     public static class BuiltinSingerInstallers
     {
         /// <summary>内置入口独立于插件注册、排序和生命周期。</summary>
@@ -26,10 +26,10 @@ namespace OpenUtauMobile.Services
             new("builtin:enunu", "ENUNU", "enunu", [".zip", ".rar", ".uar"]),
             new("builtin:vogen", "Vogen", null, [".vogeon"]),
             new("builtin:neutrino", "NEUTRINO", "neutrino", [".zip", ".rar", ".uar"]),
-            new("builtin:synthv", "SynthV", "synthv", [".zip", ".rar", ".uar"]),
-            new("builtin:synthv-pkg", "SynthV (.svpk/.sfpk/.dnni)", null, [".svpk", ".sfpk", ".dnni"]),
-            new("builtin:vocaloid", "Vocaloid 4/6", "vocaloid", [".zip", ".rar", ".uar"]),
-            new("builtin:vocaloid-pkg", "Vocaloid 4/6 (.vvd/.vdb/.v6/.vvoice)", null, [".ddb", ".ddi", ".vvd", ".vdb", ".v6", ".v6db", ".vvoice", ".vpr", ".onnx"]),
+            new("builtin:synthv", "SynthV / SynthV2 (.zip/.rar/.uar/.sfpk/.svpk)", "synthv", [".zip", ".rar", ".uar", ".sfpk", ".svpk"]),
+            new("builtin:synthv-pkg", "SynthV1 / Flat / SV2 (.svpk/.sfpk/.dnni/.nofs)", null, [".svpk", ".sfpk", ".dnni", ".nofs"]),
+            new("builtin:vocaloid", "Vocaloid 4 / 6 (.zip/.rar/.uar)", "vocaloid", [".zip", ".rar", ".uar"]),
+            new("builtin:vocaloid-pkg", "Vocaloid 4 / 6 (.ddb/.ddi/.vvd/.vdb/.v6/.vvoice)", null, [".ddb", ".ddi", ".vvd", ".vdb", ".v6", ".v6db", ".vvoice", ".v6voice", ".onnx"]),
         ];
 
         /// <summary>沿用桌面解包规则，通过会话暂存与文件变更记录提供取消和回滚。</summary>
