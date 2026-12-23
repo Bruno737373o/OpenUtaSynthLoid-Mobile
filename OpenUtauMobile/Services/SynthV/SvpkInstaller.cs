@@ -194,8 +194,6 @@ internal sealed class Session : ISingerInstallSession
                 }
             }
         }
-        if (models.Count == 0)
-            throw new SingerInstallException("sfpk.invalid", "config.json 没有列出模型");
 
         progress.Report(new InstallProgress(InstallPhase.Extracting, "解包声库"));
         foreach (var entry in zip.Entries)
@@ -210,10 +208,13 @@ internal sealed class Session : ISingerInstallSession
             Directory.CreateDirectory(dir);
             await ExtractEntryAsync(entry, target, progress, ct);
         }
-        foreach (var model in models)
+        if (models.Count > 0)
         {
-            if (!File.Exists(Path.Combine(stageDir, "models", model + ".dnni")))
-                throw new SingerInstallException("sfpk.invalid", $"包内缺少模型 {model}");
+            foreach (var model in models)
+            {
+                if (!File.Exists(Path.Combine(stageDir, "models", model + ".dnni")))
+                    throw new SingerInstallException("sfpk.invalid", $"包内缺少模型 {model}");
+            }
         }
 
         string modelState = "可导入";
@@ -255,6 +256,8 @@ internal sealed class Session : ISingerInstallSession
         path.StartsWith("models/", StringComparison.Ordinal) ||
         path.StartsWith("phonesets/", StringComparison.Ordinal) ||
         path == "voice.nofs" ||
+        path == "info.nofs" ||
+        path == "config.json" ||
         (!path.Contains('/') && SynthVImageFiles.IsKnownImageFile(path));
 
     private static async Task ExtractEntryAsync(ZipArchiveEntry entry, string destination,
