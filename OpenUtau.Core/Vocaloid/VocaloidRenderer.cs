@@ -9,6 +9,7 @@ using OpenUtau.Core.Ustx;
 using Serilog;
 
 namespace OpenUtau.Core.Vocaloid {
+    [Renderer("VOCALOID", USingerType.Vocaloid)]
     public sealed class VocaloidRenderer : IRenderer {
         private const int SampleRate = 44100;
 
@@ -44,27 +45,41 @@ namespace OpenUtau.Core.Vocaloid {
                 }
 
                 var bank = singer.BankInfo;
+                double phraseStartMs = phrase.positionMs - phrase.leadingMs;
+                var renderNotes = new List<VocaloidRenderNote>();
+                foreach (var n in phrase.notes) {
+                    string lyric = (n.lyric ?? string.Empty).Trim();
+                    if (lyric == "+" || lyric == "+~" || lyric == "-") {
+                        if (renderNotes.Count > 0) {
+                            renderNotes[^1].duration_sec += Math.Max(0.0, n.durationMs / 1000.0);
+                        }
+                        continue;
+                    }
+                    if (string.Equals(lyric, "R", StringComparison.OrdinalIgnoreCase)) {
+                        continue;
+                    }
+                    if (string.IsNullOrEmpty(lyric)) {
+                        lyric = "la";
+                    }
+                    double startSec = Math.Max(0.0, (n.positionMs - phraseStartMs) / 1000.0);
+                    double durationSec = Math.Max(0.01, n.durationMs / 1000.0);
+                    int midiTone = Math.Clamp((int)Math.Round(n.adjustedTone > 0 ? n.adjustedTone : n.tone), 0, 127);
+                    renderNotes.Add(new VocaloidRenderNote {
+                        lyric = lyric,
+                        start_sec = startSec,
+                        duration_sec = durationSec,
+                        midi_tone = midiTone,
+                    });
+                }
+
+                if (renderNotes.Count == 0) {
+                    result.samples = new float[sampleCount];
+                    return result;
+                }
+
                 var score = new {
                     sample_rate = SampleRate,
-                    position_ms = phrase.positionMs,
-                    leading_ms = phrase.leadingMs,
-                    duration_ms = phrase.durationMs,
-                    phones = phrase.phones.Select(p => new {
-                        phoneme = p.phoneme,
-                        position_ms = p.positionMs,
-                        duration_ms = p.durationMs,
-                        tone = p.tone,
-                        tempo = p.tempo,
-                        velocity = p.velocity,
-                        volume = p.volume,
-                    }).ToArray(),
-                    notes = phrase.notes.Select(n => new {
-                        lyric = n.lyric,
-                        position_ms = n.positionMs,
-                        duration_ms = n.durationMs,
-                        tone = n.tone,
-                        adjusted_tone = n.adjustedTone,
-                    }).ToArray(),
+                    notes = renderNotes,
                 };
 
                 string scoreJson = JsonSerializer.Serialize(score);
@@ -78,6 +93,13 @@ namespace OpenUtau.Core.Vocaloid {
 
                 return result;
             }, cancellation.Token);
+        }
+
+        private sealed class VocaloidRenderNote {
+            public string lyric { get; set; } = "la";
+            public double start_sec { get; set; }
+            public double duration_sec { get; set; }
+            public int midi_tone { get; set; }
         }
 
         public RenderPitchResult LoadRenderedPitch(RenderPhrase phrase) =>
