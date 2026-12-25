@@ -276,6 +276,22 @@ namespace OpenUtauMobile.Services
 
             await CopyAsync(source, Path.Combine(bankDir, fileName), token);
 
+            if (ext is ".ddb" or ".ddi")
+            {
+                // 保留配对的声库数据文件和索引文件；只匹配同目录、同文件名的配对文件。
+                string companionExtension = ext == ".ddb" ? ".ddi" : ".ddb";
+                string sourceDirectory = Path.GetDirectoryName(Path.GetFullPath(source))!;
+                string stem = Path.GetFileNameWithoutExtension(source);
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                string? companion = Directory.EnumerateFiles(sourceDirectory, "*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = 0 }).FirstOrDefault(path =>
+                    Path.GetFileNameWithoutExtension(path).Equals(stem, comparison)
+                    && Path.GetExtension(path).Equals(companionExtension, StringComparison.OrdinalIgnoreCase));
+                if (companion != null)
+                {
+                    await CopyAsync(companion, Path.Combine(bankDir, Path.GetFileName(companion)), token);
+                }
+            }
+
             if (ext == ".vmanifest")
             {
                 progress.Report((70, fileName));

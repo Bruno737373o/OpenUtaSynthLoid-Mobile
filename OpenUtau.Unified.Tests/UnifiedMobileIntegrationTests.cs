@@ -187,8 +187,19 @@ public sealed class UnifiedMobileIntegrationTests {
             // 4. Install Vocaloid 4 single package (.ddb)
             string v4File = Path.Combine(temp, "MikuV4.ddb");
             File.WriteAllBytes(v4File, new byte[64]);
+            string v4Index = Path.Combine(temp, "MikuV4.ddi");
+            File.WriteAllBytes(v4Index, [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(temp, "OtherVoice.ddi"), [5, 6]);
             await BuiltinSingerInstallTransaction.StagePayloadAsync(
                 vocPkgInstaller, v4File, "vocaloid", Encoding.UTF8, Encoding.UTF8, stageRoot, progress, CancellationToken.None);
+            Assert.Equal(File.ReadAllBytes(v4Index), File.ReadAllBytes(Path.Combine(stageRoot, "MikuV4", "MikuV4.ddi")));
+            Assert.False(File.Exists(Path.Combine(stageRoot, "MikuV4", "OtherVoice.ddi")));
+
+            // 选择索引文件时也必须保留配对的数据文件。
+            string indexStage = Path.Combine(temp, "IndexImport");
+            await BuiltinSingerInstallTransaction.StagePayloadAsync(
+                vocPkgInstaller, v4Index, "vocaloid", Encoding.UTF8, Encoding.UTF8, indexStage, progress, CancellationToken.None);
+            Assert.Equal(File.ReadAllBytes(v4File), File.ReadAllBytes(Path.Combine(indexStage, "MikuV4", "MikuV4.ddb")));
 
             // 5. Install Vocaloid 6 single package (.vvoice)
             string v6File = Path.Combine(temp, "KafuV6.vvoice");

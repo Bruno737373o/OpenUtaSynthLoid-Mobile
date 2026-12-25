@@ -14,6 +14,10 @@ A síntese neural de SynthV depende dos modelos originais que correspondem ao id
 
 Os bancos de voz e modelos de duração são importados localmente pelo usuário. Para instalar os modelos DNNI v3 compartilhados, selecione o instalador SynthV/SynthV2 e o ZIP que contém os arquivos `.dnni`.
 
+Para importar um banco Vocaloid 4 composto por `.ddb` e `.ddi`, mantenha os dois arquivos juntos com o mesmo nome-base. O instalador copia automaticamente o par quando ambos estão disponíveis no diretório do arquivo selecionado. Também é possível importar um ZIP que contenha os dois arquivos.
+
+O motor Android precisa de bibliotecas ELF nativas `arm64-v8a` e `x86_64` compatíveis com a ABI C de `libvocaloid4.so`. O arquivo Windows `DSCL4.dll` é um PE de 32 bits dependente de componentes de síntese e runtime Windows, incluindo `Vsq4.dll` e MFC. Sua presença isolada não fornece uma implementação Android do motor original.
+
 ## Principais melhorias aplicadas na unificação
 
 1. **SynthV 1 / SynthV Flat / SynthV 2 (`OpenUtau.Core/SynthV/`)**:
