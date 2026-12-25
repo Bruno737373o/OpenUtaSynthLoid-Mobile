@@ -66,4 +66,4 @@ dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --ve
 dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.19 -p:BuildNumber=20019
 ```
 
-O APK `2.0.19` foi validado com 59/59 testes automatizados aprovados, `zipalign -c -P 16 4`, assinatura v2/v3, bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB) e execução + síntese real no Android 17 (API 37, páginas de 16 KB). A síntese ARM64 foi compilada e validada estruturalmente (`0x4000` + símbolos exportados); a reprodução em hardware físico ARM64 permanece sujeita a teste em dispositivo real.
+O APK `2.0.19` foi validado com 59/59 testes automatizados aprovados, `zipalign -c -P 16 4`, assinatura v2/v3, bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB) e execução + síntese real com exportação WAV **tanto no Android 17 `x86_64` (páginas de 16 KB) quanto em dispositivo físico Android 17 `arm64-v8a` (`moto g54 5G`, API 37)** com `0` falhas nativas em todos os motores (`librynthvx.so`, `libopensv_native.so`, `libvocaloid4.so`).
