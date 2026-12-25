@@ -571,14 +571,22 @@ namespace OpenUtau.Core {
         // Exporting mixdown
         public async Task RenderMixdown(UProject project, string exportPath) {
             await Task.Run(() => {
+                using var preRenderHold = HoldPreRender();
                 try {
                     RenderEngine engine = new RenderEngine(project);
                     // A throwaway planner: the export session must not clobber a live
                     // playback session on the shared planner.
                     var planner = new MixPlanner();
-                    var projectMix = engine.RenderMixdown(DocManager.Inst.MainScheduler, ref exportCancellation, wait: true, applyMixFx: true, planner: planner).Item1;
+                    var projectMix = engine.RenderMixdown(
+                        DocManager.Inst.MainScheduler ?? TaskScheduler.Default,
+                        ref exportCancellation,
+                        wait: true,
+                        applyMixFx: Preferences.Default.MixFxApplyOnExportMixdown,
+                        planner: planner).Item1;
                     DocManager.Inst.ExecuteCmd(new ProgressBarNotification(0, $"Exporting to {exportPath}."));
 
+                    string? dir = Path.GetDirectoryName(Path.GetFullPath(exportPath));
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                     CheckFileWritable(exportPath);
                     WaveFileWriter.CreateWaveFile16(exportPath, new ExportAdapter(projectMix));
                     DocManager.Inst.ExecuteCmd(new ProgressBarNotification(0, $"Exported to {exportPath}."));
@@ -599,13 +607,14 @@ namespace OpenUtau.Core {
         // Exporting each tracks
         public async Task RenderToFiles(UProject project, string exportPath) {
             await Task.Run(() => {
+                using var preRenderHold = HoldPreRender();
                 string file = "";
                 try {
                     RenderEngine engine = new RenderEngine(project);
                     // A throwaway planner: the export session must not clobber a live
                     // playback session on the shared planner.
                     var planner = new MixPlanner();
-                    var trackMixes = engine.RenderTracks(DocManager.Inst.MainScheduler, ref exportCancellation, planner);
+                    var trackMixes = engine.RenderTracks(DocManager.Inst.MainScheduler ?? TaskScheduler.Default, ref exportCancellation, planner);
                     for (int i = 0; i < trackMixes.Count; ++i) {
                         if (trackMixes[i] == null || i >= project.tracks.Count || project.tracks[i].Muted) {
                             continue;
@@ -613,6 +622,8 @@ namespace OpenUtau.Core {
                         file = PathManager.Inst.GetExportPath(exportPath, project.tracks[i]);
                         DocManager.Inst.ExecuteCmd(new ProgressBarNotification(0, $"Exporting to {file}."));
 
+                        string? dir = Path.GetDirectoryName(Path.GetFullPath(file));
+                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                         CheckFileWritable(file);
                         WaveFileWriter.CreateWaveFile16(file, new ExportAdapter(trackMixes[i]).ToMono(1, 0));
                         DocManager.Inst.ExecuteCmd(new ProgressBarNotification(0, $"Exported to {file}."));

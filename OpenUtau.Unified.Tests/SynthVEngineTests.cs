@@ -444,7 +444,7 @@ public sealed class SynthVEngineTests {
         Assert.Equal(new[] { "sh", "i" }, SynthVBasePhonemizer.ConvertToPhonemes("シ", "japanese"));
         Assert.Equal(new[] { "ts", "u" }, SynthVBasePhonemizer.ConvertToPhonemes("tsu", "japanese"));
         Assert.Equal(new[] { "hh", "eh", "l", "ow" }, SynthVBasePhonemizer.ConvertToPhonemes("hello", "english"));
-        Assert.Equal(new[] { "ts`", "u", "N" }, SynthVBasePhonemizer.ConvertToPhonemes("zhong1", "mandarin"));
+        Assert.Equal(new[] { "ts`", "U", "N" }, SynthVBasePhonemizer.ConvertToPhonemes("zhong1", "mandarin"));
 
         var auto = new SynthVAutoPhonemizer();
         var rest = auto.Process(new[] { new Phonemizer.Note { lyric = "R", duration = 240 } }, null, null, null, null, Array.Empty<Phonemizer.Note>());
@@ -782,9 +782,9 @@ public sealed class SynthVEngineTests {
 
     [Fact]
     public void SynthV2_New2025_2026_Languages_Korean_Portuguese_Cantonese_Mandarin_PhonemizeAccurately() {
-        // Korean Hangul (Toi / Kaion / UNI SV2)
+        // Korean Hangul (Toi / Kaion / UNI SV2) -> official korean-xsampa-phones.txt
         var ko = SynthVBasePhonemizer.ConvertToPhonemes("사랑", "korean");
-        Assert.Equal(new[] { "s", "a", "r", "a", "N" }, ko);
+        Assert.Equal(new[] { "s", "6", "4", "6", "N" }, ko);
 
         // Brazilian Portuguese (Thiago & Camila SV2, Nov 2026)
         var ptBrasil = SynthVBasePhonemizer.ConvertToPhonemes("brasil", "portuguese");
@@ -795,9 +795,9 @@ public sealed class SynthVEngineTests {
         var ptDia = SynthVBasePhonemizer.ConvertToPhonemes("dia", "portuguese");
         Assert.Equal(new[] { "dZ", "i", "a" }, ptDia);
 
-        // Cantonese (YUE)
+        // Cantonese (YUE) -> official cantonese-xsampa-phones.txt
         var yue = SynthVBasePhonemizer.ConvertToPhonemes("nei5", "cantonese");
-        Assert.Equal(new[] { "n", "e", "i" }, yue);
+        Assert.Equal(new[] { "n", "e", ":i" }, yue);
 
         // Mandarin (Ling Yao / Mo Xu)
         var zh = SynthVBasePhonemizer.ConvertToPhonemes("灵", "mandarin");

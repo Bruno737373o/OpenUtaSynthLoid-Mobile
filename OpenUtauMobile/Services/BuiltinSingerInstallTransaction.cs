@@ -244,12 +244,21 @@ namespace OpenUtauMobile.Services
             }
             else if (ext == ".dnni")
             {
-                // Install standalone shared SynthV Flat / SV2 .dnni model into shared Singers/models/{role}/{id}.dnni
+                // Install standalone shared SynthV Flat / SV2 / R2Std .dnni model into shared Singers/models/
                 // (decrypted from Flat AES envelope if needed) instead of creating a broken fake singer folder.
                 Directory.Delete(bankDir, true);
                 string sharedModelsRoot = Path.Combine(stagingRoot, "models");
                 Directory.CreateDirectory(sharedModelsRoot);
-                SynthVLayoutBridge.InstallSharedDnniModel(source, sharedModelsRoot);
+                if (fileName.Equals("f0.dnni", StringComparison.OrdinalIgnoreCase))
+                {
+                    string stdDir = Path.Combine(sharedModelsRoot, "std");
+                    Directory.CreateDirectory(stdDir);
+                    await CopyAsync(source, Path.Combine(stdDir, "f0.dnni"), token);
+                }
+                else
+                {
+                    SynthVLayoutBridge.InstallSharedDnniModel(source, sharedModelsRoot);
+                }
                 progress.Report((70, fileName));
             }
             else
@@ -405,6 +414,9 @@ namespace OpenUtauMobile.Services
                         || fileName.Equals("package-config", StringComparison.OrdinalIgnoreCase)
                         || fileName.Equals("voice.json", StringComparison.OrdinalIgnoreCase)
                         || fileName.Equals("database.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("configs.txt", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith("-phones.txt", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith("-jsm.data", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".sfpk", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".svpk", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".svpk2", StringComparison.OrdinalIgnoreCase)
@@ -497,8 +509,42 @@ namespace OpenUtauMobile.Services
                 return n.Equals("voice.json", StringComparison.OrdinalIgnoreCase)
                     || n.Equals("opensv-voice.json", StringComparison.OrdinalIgnoreCase)
                     || n.Equals("config.json", StringComparison.OrdinalIgnoreCase)
+                    || n.Equals("configs.txt", StringComparison.OrdinalIgnoreCase)
+                    || n.Equals("meta.json", StringComparison.OrdinalIgnoreCase)
                     || n.EndsWith(".nofs", StringComparison.OrdinalIgnoreCase);
             });
+            var clfDataFiles = allFiles.Where(f =>
+            {
+                string n = Path.GetFileName(f);
+                return n.EndsWith("-phones.txt", StringComparison.OrdinalIgnoreCase)
+                    || n.EndsWith("-jsm.data", StringComparison.OrdinalIgnoreCase)
+                    || n.EndsWith("-dict.txt", StringComparison.OrdinalIgnoreCase);
+            }).ToList();
+            if (!hasAnyVoiceMarker && clfDataFiles.Count > 0)
+            {
+                string clfDest = Path.Combine(stagingRoot, "models", "clf-data");
+                Directory.CreateDirectory(clfDest);
+                foreach (string src in clfDataFiles)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string dst = Path.Combine(clfDest, Path.GetFileName(src));
+                    File.Copy(src, dst, overwrite: true);
+                }
+                foreach (string dnni in allFiles.Where(f => Path.GetFileName(f).Equals("f0.dnni", StringComparison.OrdinalIgnoreCase)))
+                {
+                    string stdDir = Path.Combine(stagingRoot, "models", "std");
+                    Directory.CreateDirectory(stdDir);
+                    File.Copy(dnni, Path.Combine(stdDir, "f0.dnni"), overwrite: true);
+                }
+                foreach (string dir in Directory.EnumerateDirectories(stagingRoot).ToList())
+                {
+                    if (!Path.GetFileName(dir).Equals("models", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Directory.Delete(dir, true);
+                    }
+                }
+                return;
+            }
             var allDnnis = allFiles.Where(f => f.EndsWith(".dnni", StringComparison.OrdinalIgnoreCase)).ToList();
             if (!hasAnyVoiceMarker && allDnnis.Count > 0)
             {
@@ -507,7 +553,16 @@ namespace OpenUtauMobile.Services
                 foreach (string dnni in allDnnis)
                 {
                     token.ThrowIfCancellationRequested();
-                    SynthVLayoutBridge.InstallSharedDnniModel(dnni, sharedModelsRoot);
+                    if (Path.GetFileName(dnni).Equals("f0.dnni", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string stdDir = Path.Combine(sharedModelsRoot, "std");
+                        Directory.CreateDirectory(stdDir);
+                        File.Copy(dnni, Path.Combine(stdDir, "f0.dnni"), overwrite: true);
+                    }
+                    else
+                    {
+                        SynthVLayoutBridge.InstallSharedDnniModel(dnni, sharedModelsRoot);
+                    }
                 }
                 // Remove extracted wrapper folders outside stagingRoot/models/.
                 foreach (string dir in Directory.EnumerateDirectories(stagingRoot).ToList())

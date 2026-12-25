@@ -13,6 +13,7 @@ namespace OpenUtau.Core.SynthV {
     public enum SynthVBankFormat {
         Unknown,
         SynthV1Container,
+        SynthV1Standard,
         SynthVFlat,
         SynthV2Document,
         SynthV2ModelFiles,

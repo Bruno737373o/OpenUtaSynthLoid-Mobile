@@ -188,6 +188,7 @@ namespace OpenUtau.Core.Vocaloid {
             ["ih"] = "I", ["iy"] = "i", ["ow"] = "@U", ["oy"] = "OI", ["uh"] = "U",
             ["uw"] = "u", ["hh"] = "h", ["sh"] = "S", ["ch"] = "tS", ["jh"] = "dZ",
             ["th"] = "T", ["dh"] = "D", ["ng"] = "N", ["y"] = "j",
+            ["dx"] = "4", ["zh"] = "Z", ["q"] = "?", ["dr"] = "d r", ["tr"] = "t r",
         };
 
         private static string ToHiragana(string input) {

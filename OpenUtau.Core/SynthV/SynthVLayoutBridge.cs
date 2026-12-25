@@ -177,7 +177,8 @@ namespace OpenUtau.Core.SynthV {
                         var value = data.AsSpan(p, len).ToArray();
                         p += len;
                         if (name is "model_duration" or "model_timbre_pred" or "model_vocoder" or
-                            "model_duration_arch" or "model_timbre_arch" or "model_vocoder_arch") {
+                            "model_duration_arch" or "model_timbre_arch" or "model_vocoder_arch" or
+                            "ac_ext" or "voc_ext") {
                             result[name] = value;
                         }
                     }
@@ -618,6 +619,9 @@ namespace OpenUtau.Core.SynthV {
             if (voice != null) {
                 if (string.Equals(voice.Format, "svpk2-resource", StringComparison.OrdinalIgnoreCase)) {
                     return SynthVBankFormat.SynthV2ResourceArchive;
+                }
+                if (string.Equals(voice.Format, "sv1-std", StringComparison.OrdinalIgnoreCase)) {
+                    return SynthVBankFormat.SynthV1Standard;
                 }
                 if (string.Equals(voice.Format, "sfpk", StringComparison.OrdinalIgnoreCase)) {
                     return SynthVBankFormat.SynthVFlat;
@@ -1113,10 +1117,8 @@ namespace OpenUtau.Core.SynthV {
             Directory.CreateDirectory(targetDir);
             using var zip = OpenPrefixedZip(svpkPath);
 
-            if (Path.GetExtension(svpkPath).Equals(".svpk2", StringComparison.OrdinalIgnoreCase)) {
-                var resourceManifest = await TryExtractVersionedSv2ResourcesAsync(zip, svpkPath, targetDir, progress, cancellationToken);
-                if (resourceManifest != null) return resourceManifest;
-            }
+            var resourceManifest = await TryExtractVersionedSv2ResourcesAsync(zip, svpkPath, targetDir, progress, cancellationToken);
+            if (resourceManifest != null) return resourceManifest;
 
             string productName = string.Empty, vendorName = string.Empty, versionString = string.Empty;
             if (zip.GetEntry("package-config") is { } configEntry) {
@@ -1145,6 +1147,7 @@ namespace OpenUtau.Core.SynthV {
 
             SynthVVoice manifest;
             bool isSv1Container = false;
+            bool isR2Standard = false;
             try {
                 using var nofs = SynthVNofsContainer.Open(voiceFile);
                 var roles = nofs.ReadModelRoles();
@@ -1152,10 +1155,14 @@ namespace OpenUtau.Core.SynthV {
                     && roles.ContainsKey("model_timbre_pred")
                     && roles.ContainsKey("model_vocoder")
                     && nofs.Has("f0model-dds");
+                if (!isSv1Container) {
+                    isR2Standard = IsR2StandardRoles(roles);
+                }
             } catch {
                 isSv1Container = false;
+                isR2Standard = false;
             }
-            if (!isSv1Container) {
+            if (!isSv1Container && !isR2Standard) {
                 zip.Dispose();
                 return await ExtractSfpkAsync(svpkPath, targetDir, progress, cancellationToken);
             }
@@ -1175,6 +1182,7 @@ namespace OpenUtau.Core.SynthV {
                     Language = language,
                     Phoneset = phoneset,
                     Version = !string.IsNullOrWhiteSpace(version) ? version : versionString,
+                    Format = isR2Standard ? "sv1-std" : string.Empty,
                     Container = "voice.nofs",
                 };
                 if (meta.TryGetValue(".multi", out var multi)) {
@@ -1334,6 +1342,9 @@ namespace OpenUtau.Core.SynthV {
             CancellationToken cancellationToken = default) {
             Directory.CreateDirectory(targetDir);
             using var zip = OpenPrefixedZip(sfpkPath);
+
+            var resourceManifest = await TryExtractVersionedSv2ResourcesAsync(zip, sfpkPath, targetDir, progress, cancellationToken);
+            if (resourceManifest != null) return resourceManifest;
 
             // Detect common single top-level directory prefix inside archive (e.g. "VoiceName/config.json").
             var fileEntries = zip.Entries
@@ -1661,6 +1672,135 @@ namespace OpenUtau.Core.SynthV {
         /// generates opensv-voice.json (preserving all speaker/style embeddings) and voice.json.
         /// Returns the resulting SynthVVoice manifest, or null if <paramref name="dir"/> is not a SynthV directory.
         /// </summary>
+        public static bool IsR2StandardRoles(Dictionary<string, byte[]> roles) {
+            if (!roles.TryGetValue("ac_ext", out var acBytes) || !roles.TryGetValue("voc_ext", out var vocBytes)) {
+                return false;
+            }
+            string ac = Encoding.UTF8.GetString(acBytes).TrimEnd('\0');
+            string voc = Encoding.UTF8.GetString(vocBytes).TrimEnd('\0');
+            return string.Equals(ac, "lcod", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(voc, "llsm", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool HasVersionedSv2Subdir(string dir) {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return false;
+            try {
+                foreach (string sub in Directory.EnumerateDirectories(dir)) {
+                    string name = Path.GetFileName(sub);
+                    if (name.Length == 0 || !name.All(char.IsAsciiDigit) || !int.TryParse(name, out _)) continue;
+                    bool hasMeta = File.Exists(Path.Combine(sub, "meta.json"))
+                        || File.Exists(Path.Combine(sub, "configs.txt"))
+                        || File.Exists(Path.Combine(sub, "m"));
+                    if (hasMeta && Directory.EnumerateFiles(sub, "*.dnni", SearchOption.TopDirectoryOnly).Any()) {
+                        return true;
+                    }
+                }
+            } catch { /* non-fatal */ }
+            return false;
+        }
+
+        public static SynthVVoice? TryMaterializeVersionedSv2Directory(string dir) {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return null;
+            var versionDirs = Directory.EnumerateDirectories(dir)
+                .Select(sub => (Path: sub, Name: Path.GetFileName(sub)))
+                .Where(item => item.Name.Length > 0 && item.Name.All(char.IsAsciiDigit) && int.TryParse(item.Name, out _))
+                .Select(item => (
+                    item.Path,
+                    item.Name,
+                    Dnnis: Directory.EnumerateFiles(item.Path, "*.dnni", SearchOption.TopDirectoryOnly).ToList(),
+                    HasMeta: File.Exists(Path.Combine(item.Path, "meta.json"))
+                        || File.Exists(Path.Combine(item.Path, "configs.txt"))
+                        || File.Exists(Path.Combine(item.Path, "m"))
+                ))
+                .Where(item => item.Dnnis.Count > 0 && item.HasMeta)
+                .OrderByDescending(item => int.Parse(item.Name))
+                .ToList();
+            if (versionDirs.Count == 0) return null;
+
+            foreach (string dnni in versionDirs.SelectMany(v => v.Dnnis)) {
+                byte[] header = ReadHead(dnni, 8);
+                if (header.Length < 8 || !IsDnniV3Header(header)) return null;
+            }
+
+            string dirLeaf = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            var manifest = new SynthVVoice {
+                Name = dirLeaf,
+                Format = "svpk2-resource",
+                ResourceModels = [],
+            };
+
+            foreach (var v in versionDirs) {
+                foreach (string dnni in v.Dnnis) {
+                    manifest.ResourceModels.Add($"{v.Name}/{Path.GetFileName(dnni)}");
+                }
+                foreach (string file in Directory.EnumerateFiles(v.Path, "*", SearchOption.TopDirectoryOnly)) {
+                    string fn = Path.GetFileName(file);
+                    if (SynthVImageFiles.IsKnownImageFile(fn)) {
+                        string dst = Path.Combine(dir, fn);
+                        if (!File.Exists(dst)) File.Copy(file, dst);
+                    }
+                }
+            }
+
+            foreach (var v in versionDirs) {
+                string metaPath = Path.Combine(v.Path, "meta.json");
+                string configPath = Path.Combine(v.Path, "configs.txt");
+                if (!File.Exists(metaPath) && !File.Exists(configPath)) continue;
+                manifest.Version = v.Name;
+                if (File.Exists(metaPath)) {
+                    try {
+                        var meta = JObject.Parse(File.ReadAllText(metaPath, Encoding.UTF8));
+                        manifest.Name = (string?)meta["name"] ?? manifest.Name;
+                        manifest.Vendor = (string?)meta["vendor"] ?? manifest.Vendor;
+                        if (meta["languages"] is JArray langs) {
+                            manifest.SupportLanguages = [.. langs.Values<string>()
+                                .Where(lang => !string.IsNullOrWhiteSpace(lang))
+                                .Select(lang => SynthVSinger.NormalizeLanguage(lang))];
+                            manifest.Language = manifest.SupportLanguages.FirstOrDefault() ?? manifest.Language;
+                        }
+                    } catch (JsonException exception) {
+                        Log.Warning(exception, "SynthVLayoutBridge: invalid SV2 directory metadata for {Version}", v.Name);
+                    }
+                }
+                if (File.Exists(configPath)) {
+                    foreach (string line in File.ReadAllLines(configPath, Encoding.UTF8)) {
+                        int separator = line.IndexOf(' ');
+                        if (separator <= 0) continue;
+                        string key = line[..separator];
+                        string value = line[(separator + 1)..].Trim();
+                        if (value.Length == 0) continue;
+                        switch (key) {
+                            case "name": manifest.Name = value; break;
+                            case "vendor": manifest.Vendor = value; break;
+                            case "version": manifest.Version = value; break;
+                            case "default_language":
+                                string[] language = value.Split('-', 2);
+                                manifest.Language = SynthVSinger.NormalizeLanguage(language[0]);
+                                if (language.Length == 2) manifest.Phoneset = language[1];
+                                break;
+                            case "supported_languages":
+                                manifest.SupportLanguages = [.. value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                                    .Select(lang => SynthVSinger.NormalizeLanguage(lang.Split('-', 2)[0]))
+                                    .Distinct(StringComparer.OrdinalIgnoreCase)];
+                                break;
+                            case "style_config":
+                                manifest.Styles = [.. value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                                    .Select(name => new SynthVStyle { Name = name })];
+                                break;
+                        }
+                    }
+                }
+                break;
+            }
+
+            if (string.IsNullOrWhiteSpace(manifest.Version)) manifest.Version = versionDirs[0].Name;
+            File.WriteAllText(
+                Path.Combine(dir, "voice.json"),
+                JsonConvert.SerializeObject(manifest, Formatting.Indented),
+                Encoding.UTF8);
+            return manifest;
+        }
+
         public static SynthVVoice? MaterializeUnpackedDirectory(string dir) {
             if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return null;
             try {
@@ -1726,6 +1866,12 @@ namespace OpenUtau.Core.SynthV {
                     } catch { /* ignore malformed metadata */ }
                 }
 
+                // Preserve versioned SV2 DNNI v3 revision directories (e.g. 201/, 205/) before flattening loose .dnni files.
+                var versionedSv2 = TryMaterializeVersionedSv2Directory(dir);
+                if (versionedSv2 != null) {
+                    return versionedSv2;
+                }
+
                 // Move any loose *.dnni files into models/.
                 var looseDnnis = Directory.EnumerateFiles(dir, "*.dnni", SearchOption.AllDirectories).ToList();
                 if (looseDnnis.Count > 0) {
@@ -1783,6 +1929,8 @@ namespace OpenUtau.Core.SynthV {
                     try {
                         using var nofs = SynthVNofsContainer.Open(primaryNofs);
                         var meta = nofs.ReadMetadata();
+                        var roles = nofs.ReadModelRoles();
+                        bool isR2Standard = IsR2StandardRoles(roles);
                         var nofsManifest = new SynthVVoice {
                             Name = !string.IsNullOrWhiteSpace(display) && display != dirLeaf
                                 ? display
@@ -1791,6 +1939,7 @@ namespace OpenUtau.Core.SynthV {
                             Language = !string.IsNullOrWhiteSpace(language) ? language : meta.GetValueOrDefault(".language", languages.FirstOrDefault() ?? "japanese"),
                             Phoneset = !string.IsNullOrWhiteSpace(phoneset) ? phoneset : meta.GetValueOrDefault(".phoneset", "romaji"),
                             Version = !string.IsNullOrWhiteSpace(version) ? version : meta.GetValueOrDefault(".version", string.Empty),
+                            Format = isR2Standard ? "sv1-std" : string.Empty,
                             Container = relNofs,
                             SupportLanguages = languages,
                         };

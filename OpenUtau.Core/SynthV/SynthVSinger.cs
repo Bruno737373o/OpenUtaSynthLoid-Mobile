@@ -112,7 +112,9 @@ namespace OpenUtau.Core.SynthV {
 
             try {
                 if (!File.Exists(manifestPath) && !File.Exists(openSvPath)
-                    && (!string.IsNullOrEmpty(nofsPath) || File.Exists(Path.Combine(voiceDir, "config.json")))) {
+                    && (!string.IsNullOrEmpty(nofsPath)
+                        || File.Exists(Path.Combine(voiceDir, "config.json"))
+                        || SynthVLayoutBridge.HasVersionedSv2Subdir(voiceDir))) {
                     SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
                 }
 
@@ -164,7 +166,9 @@ namespace OpenUtau.Core.SynthV {
 
             try {
                 if (!File.Exists(manifestPath) && !File.Exists(openSvPath)
-                    && (!string.IsNullOrEmpty(nofsPath) || File.Exists(Path.Combine(voiceDir, "config.json")))) {
+                    && (!string.IsNullOrEmpty(nofsPath)
+                        || File.Exists(Path.Combine(voiceDir, "config.json"))
+                        || SynthVLayoutBridge.HasVersionedSv2Subdir(voiceDir))) {
                     SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
                 }
 
@@ -194,6 +198,14 @@ namespace OpenUtau.Core.SynthV {
                 }
 
                 bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
+                if (bankFormat == SynthVBankFormat.SynthV2ResourceArchive
+                    && (voice.Styles == null || voice.Styles.Count == 0)
+                    && RynthVNative.IsAvailable) {
+                    var embeddedModes = RynthVNative.ListVocalModes(this);
+                    if (embeddedModes.Count > 0) {
+                        voice.Styles = embeddedModes.Select(name => new SynthVStyle { Name = name }).ToList();
+                    }
+                }
                 ValidateFormat(voiceDir, voice, bankFormat);
 
                 TryLoadAvatar();
@@ -256,7 +268,8 @@ namespace OpenUtau.Core.SynthV {
 
         private void ValidateFormat(string dir, SynthVVoice manifest, SynthVBankFormat format) {
             switch (format) {
-                case SynthVBankFormat.SynthV1Container: {
+                case SynthVBankFormat.SynthV1Container:
+                case SynthVBankFormat.SynthV1Standard: {
                     string containerFile = !string.IsNullOrWhiteSpace(manifest.Container) ? manifest.Container! : "voice.nofs";
                     if (!File.Exists(Path.Combine(dir, containerFile))) {
                         errors.Add($"SynthV 1 container not found: {containerFile}");
@@ -311,6 +324,7 @@ namespace OpenUtau.Core.SynthV {
         private string BuildOtherInfo() {
             string formatLabel = bankFormat switch {
                 SynthVBankFormat.SynthV1Container => "Synthesizer V (SV1 / NOFS)",
+                SynthVBankFormat.SynthV1Standard => "Synthesizer V 1 Standard (R2Std / LLSM)",
                 SynthVBankFormat.SynthVFlat => "Synthesizer V Flat (SFPK / OpenSV)",
                 SynthVBankFormat.SynthV2ModelFiles => "Synthesizer V 2 (Model Manifest)",
                 SynthVBankFormat.SynthV2Document => "Synthesizer V 2 (OpenSV Document)",
@@ -336,6 +350,12 @@ namespace OpenUtau.Core.SynthV {
                 parts.Add(RynthVNative.IsAvailable
                     ? "Engine: RynthVX DNNI v3. Requires a compatible shared duration model."
                     : "Engine: DNNI v3 inference unavailable on this device.");
+                return string.Join("\n", parts);
+            }
+            if (bankFormat == SynthVBankFormat.SynthV1Standard) {
+                parts.Add(RynthVNative.IsAvailable && RynthVNative.HasR2StdResources(out _, out _)
+                    ? "Engine: RynthVX R2 Standard (LLSM) Ready."
+                    : "Engine: RynthVX R2 Standard requires shared clf-data and f0.dnni resources.");
                 return string.Join("\n", parts);
             }
             if (SynthVLayoutBridge.AreRequiredModelsAvailable(voiceDir, voice, out var missingRoles, out bool usesReplacementVocoder)) {

@@ -141,8 +141,8 @@ public sealed class GumiAndAudioRegressionTests {
 
     [Fact]
     public void SynthVPhonemizer_OutputsValidSymbolsForMandarinJapaneseSpanishEnglish() {
-        // Mandarin pinyin -> SynthV mandarin-xsampa
-        Assert.Equal(new[] { "ts`", "u", "N" }, SynthVBasePhonemizer.ConvertToPhonemes("zhong1", "mandarin"));
+        // Mandarin pinyin -> official SynthV mandarin-xsampa-phones.txt
+        Assert.Equal(new[] { "ts`", "U", "N" }, SynthVBasePhonemizer.ConvertToPhonemes("zhong1", "mandarin"));
         Assert.Equal(new[] { "s`", "i`" }, SynthVBasePhonemizer.ConvertToPhonemes("shi4", "mandarin"));
         Assert.Equal(new[] { "n", "i" }, SynthVBasePhonemizer.ConvertToPhonemes("你", "mandarin"));
 

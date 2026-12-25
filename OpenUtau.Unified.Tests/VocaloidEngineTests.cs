@@ -260,7 +260,7 @@ public sealed class VocaloidEngineTests {
         // English, Mandarin, Korean, Portuguese (Miku V6, NurseRobot_TypeT, Ling Yao, multilingual V6)
         Assert.Equal("h e l @U", VocaloidPhonemizer.ConvertToVocaloidXSampa("hello", "en"));
         Assert.Equal("l i N", VocaloidPhonemizer.ConvertToVocaloidXSampa("灵", "zh"));
-        Assert.Equal("s a r a N", VocaloidPhonemizer.ConvertToVocaloidXSampa("사랑", "ko"));
+        Assert.Equal("s 6 4 6 N", VocaloidPhonemizer.ConvertToVocaloidXSampa("사랑", "ko"));
         Assert.Contains("s", VocaloidPhonemizer.ConvertToVocaloidXSampa("são", "pt"));
 
         // .vbank / ai_config.json detection + IDisposable native cleanup

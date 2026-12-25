@@ -159,6 +159,10 @@ namespace OpenUtau.Core.SynthV {
                 return await Task.Run(() => RenderRynthV(phrase, singer, cancellation), cancellation.Token);
             }
 
+            if (singer.BankFormat == SynthVBankFormat.SynthV1Standard) {
+                return await Task.Run(() => RenderR2Std(phrase, singer, cancellation), cancellation.Token);
+            }
+
             return await Task.Run(() => {
                 cancellation.Token.ThrowIfCancellationRequested();
                 lock (singer.HandleLock) {
@@ -189,16 +193,40 @@ namespace OpenUtau.Core.SynthV {
             return result;
         }
 
+        private RenderResult RenderR2Std(RenderPhrase phrase, SynthVSinger singer, CancellationTokenSource cancellation) {
+            cancellation.Token.ThrowIfCancellationRequested();
+            var result = EmptyRender(phrase);
+            if (!RynthVNative.TryRenderR2Std(phrase, singer, out var samples, out uint rate, out double startSeconds, out string error)) {
+                Log.Warning("SynthVRenderer: RynthVX R2Std rendering failed for {Id}: {Error}", singer.Id, error);
+                return result;
+            }
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (rate != OutputSampleRate) samples = Resample(samples, checked((int)rate), OutputSampleRate);
+            int offset = (int)Math.Round(startSeconds * OutputSampleRate);
+            int source = Math.Max(0, -offset);
+            int destination = Math.Max(0, offset);
+            int count = Math.Min(samples.Length - source, result.samples.Length - destination);
+            if (count > 0) Array.Copy(samples, source, result.samples, destination, count);
+            Renderers.ApplyDynamics(phrase, result);
+            return result;
+        }
+
         public RenderPitchResult LoadRenderedPitch(RenderPhrase phrase) {
             if (phrase.singer is not SynthVSinger singer) {
                 return EmptyPitch();
             }
             singer.EnsureLoaded();
-            if (!singer.Loaded || singer.Voice == null || singer.BankFormat == SynthVBankFormat.SynthV2ResourceArchive) {
+            if (!singer.Loaded || singer.Voice == null) {
+                return EmptyPitch();
+            }
+            if (singer.BankFormat == SynthVBankFormat.SynthV2ResourceArchive) {
+                return RynthVNative.TryPredictPitch(phrase, singer, out var rvxPitch) ? rvxPitch : EmptyPitch();
+            }
+            if (singer.BankFormat == SynthVBankFormat.SynthV1Standard) {
                 return EmptyPitch();
             }
             try {
-                string durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage);
+                string durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage, singer.SupportedLanguages);
                 SynthVNativeResponse? pitchResp;
                 lock (singer.HandleLock) {
                     IntPtr handle = GetOrCreateHandle(singer);
@@ -254,7 +282,7 @@ namespace OpenUtau.Core.SynthV {
             var result = EmptyRender(phrase);
 
             // Step 1: duration prediction
-            string durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage);
+            string durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage, singer.SupportedLanguages);
             SynthVNativeResponse? durationResp = ExecuteSafely(handle, "duration", durationJson);
             if (durationResp == null) {
                 return UnavailableRender(phrase, singer, "duration execute returned null");
@@ -311,7 +339,12 @@ namespace OpenUtau.Core.SynthV {
         /// Build the "duration" JSON request from a RenderPhrase.
         /// Supports per-note cross-lingual tags ("lang:phoneme") and "+" lyric continuations.
         /// </summary>
-        public static string BuildDurationRequest(RenderPhrase phrase, string defaultLanguage) {
+        public static string BuildDurationRequest(
+            RenderPhrase phrase,
+            string defaultLanguage,
+            IReadOnlyList<string>? supportedLanguages = null) {
+            bool supportsPortuguese = supportedLanguages == null
+                || supportedLanguages.Any(l => string.Equals(l, "portuguese", StringComparison.OrdinalIgnoreCase));
             var notePhones = new Dictionary<int, (string Lang, List<string> Phones)>();
             foreach (var phone in phrase.phones) {
                 if (string.IsNullOrWhiteSpace(phone.phoneme) || phone.phoneme == "+" || phone.phoneme == "+~") {
@@ -323,6 +356,9 @@ namespace OpenUtau.Core.SynthV {
                 if (colon > 0 && colon < sym.Length - 1) {
                     lang = SynthVSinger.NormalizeLanguage(sym[..colon]);
                     sym = sym[(colon + 1)..].Trim();
+                }
+                if (string.Equals(lang, "portuguese", StringComparison.OrdinalIgnoreCase) && !supportsPortuguese) {
+                    lang = "spanish";
                 }
 
                 if (!notePhones.TryGetValue(phone.noteIndex, out var entry)) {
@@ -338,14 +374,21 @@ namespace OpenUtau.Core.SynthV {
             }
 
             var entries = new List<(string Lang, double DurationMs, int Tone, List<string> Phones)>();
+            double cursorMs = phrase.positionMs - phrase.leadingMs;
             for (int i = 0; i < phrase.notes.Length; i++) {
                 var note = phrase.notes[i];
                 if (notePhones.TryGetValue(i, out var info) && info.Phones.Count > 0) {
+                    double gapMs = note.positionMs - cursorMs;
+                    if (gapMs >= 10.0) {
+                        entries.Add((defaultLanguage, gapMs, note.tone, new List<string> { "sil" }));
+                    }
                     entries.Add((info.Lang, note.durationMs, note.tone, info.Phones));
+                    cursorMs = Math.Max(cursorMs, note.positionMs + note.durationMs);
                 } else if (entries.Count > 0 && (note.lyric ?? string.Empty).StartsWith('+')) {
                     var last = entries[^1];
                     last.DurationMs += note.durationMs;
                     entries[^1] = last;
+                    cursorMs = Math.Max(cursorMs, note.positionMs + note.durationMs);
                 }
             }
 

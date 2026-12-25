@@ -28,6 +28,7 @@ namespace OpenUtau.Core.Vocaloid {
         public IReadOnlyList<string> Speakers { get; init; } = Array.Empty<string>();
         public bool HasOpenWavs { get; init; }
         public bool HasOpenOnnx { get; init; }
+        public bool HasReadableDaisyDb { get; init; }
         public bool LikelyProtected { get; init; }
     }
 
@@ -153,11 +154,12 @@ namespace OpenUtau.Core.Vocaloid {
 
                 bool hasWav = allFiles.Any(f => Path.GetExtension(f).Equals(".wav", StringComparison.OrdinalIgnoreCase));
                 bool hasOnnx = allFiles.Any(f => Path.GetExtension(f).Equals(".onnx", StringComparison.OrdinalIgnoreCase));
+                bool hasReadableDaisy = HasReadableDaisyPair(allFiles);
 
                 VocaloidBankFamily family = hasV6 ? VocaloidBankFamily.Vocaloid6 : VocaloidBankFamily.Vocaloid4;
                 bool likelyProtected = family == VocaloidBankFamily.Vocaloid6
                     ? (!hasOnnx && !hasWav)
-                    : !hasWav;
+                    : (!hasWav && !hasReadableDaisy);
 
                 string fullDir = Path.GetFullPath(dir);
                 if (!seen.Add(fullDir)) return true;
@@ -177,6 +179,7 @@ namespace OpenUtau.Core.Vocaloid {
                     Speakers = meta.Speakers,
                     HasOpenWavs = hasWav,
                     HasOpenOnnx = hasOnnx,
+                    HasReadableDaisyDb = hasReadableDaisy,
                     LikelyProtected = likelyProtected,
                 });
                 return true;
@@ -310,6 +313,38 @@ namespace OpenUtau.Core.Vocaloid {
                 "pt" or "pt-br" or "portuguese" => "pt",
                 _ => string.IsNullOrEmpty(norm) ? "ja" : norm,
             };
+        }
+
+        private static bool HasReadableDaisyPair(List<string> allFiles) {
+            var ddiFiles = allFiles.Where(f => Path.GetExtension(f).Equals(".ddi", StringComparison.OrdinalIgnoreCase)).ToList();
+            var ddbFiles = allFiles.Where(f => Path.GetExtension(f).Equals(".ddb", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (ddiFiles.Count == 0 || ddbFiles.Count == 0) return false;
+            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (string ddi in ddiFiles) {
+                string stem = Path.GetFileNameWithoutExtension(ddi);
+                string? ddb = ddbFiles.FirstOrDefault(f => Path.GetFileNameWithoutExtension(f).Equals(stem, cmp));
+                if (ddb == null) continue;
+                try {
+                    byte[] ddiHead = new byte[64];
+                    using (var fs = File.OpenRead(ddi)) {
+                        int n = fs.Read(ddiHead, 0, ddiHead.Length);
+                        if (n < 28) continue;
+                    }
+                    string ddiTag = Encoding.ASCII.GetString(ddiHead, 8, Math.Min(48, ddiHead.Length - 8));
+                    if (!ddiTag.Contains("PHDC", StringComparison.Ordinal) && !ddiTag.Contains("ARR ", StringComparison.Ordinal)) continue;
+
+                    byte[] ddbHead = new byte[16];
+                    using (var fs = File.OpenRead(ddb)) {
+                        int n = fs.Read(ddbHead, 0, ddbHead.Length);
+                        if (n < 8) continue;
+                    }
+                    string ddbTag = Encoding.ASCII.GetString(ddbHead, 0, 4);
+                    if (ddbTag is "FRM2" or "SND ") return true;
+                } catch {
+                    // Ignore unreadable candidate pair.
+                }
+            }
+            return false;
         }
 
         private static void CollectFilesBounded(string dir, List<string> acc, int maxDepth) {

@@ -115,9 +115,11 @@ namespace OpenUtau.Core.Vocaloid {
             if (BankInfo.Speakers.Count > 0) {
                 lines.Add($"Speakers: {string.Join(", ", BankInfo.Speakers)}");
             }
-            lines.Add(BankInfo.HasOpenWavs
-                ? "Synthesis: Original open WAV samples only"
-                : "Synthesis: Voice model inference unavailable");
+            lines.Add(BankInfo.HasReadableDaisyDb
+                ? "Synthesis: Native Daisy DDB/DDI engine ready"
+                : BankInfo.HasOpenWavs
+                    ? "Synthesis: Original open WAV samples only"
+                    : "Synthesis: Voice model inference unavailable");
             if (BankInfo.HasOpenOnnx) {
                 lines.Add("Assets: ONNX models detected");
             }

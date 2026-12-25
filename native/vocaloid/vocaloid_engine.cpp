@@ -62,14 +62,284 @@ struct WavSample {
     double base_hz = 261.63;
 };
 
+struct DaisyUnit {
+    uint32_t sample_rate = 44100;
+    uint32_t sample_count = 0;
+    uint64_t pcm_offset = 0;
+    double base_hz = 261.63;
+};
+
+struct DaisyDatabase {
+    fs::path ddb_path;
+    uint64_t ddb_size = 0;
+    std::vector<std::string> phonemes;
+    std::unordered_map<std::string, uint32_t> exact_phone_to_id;
+    std::unordered_map<std::string, uint32_t> lower_phone_to_id;
+    std::unordered_map<uint32_t, std::vector<DaisyUnit>> stationary;
+    std::unordered_map<uint64_t, std::vector<DaisyUnit>> articulations;
+    mutable std::unordered_map<uint64_t, std::shared_ptr<const WavSample>> pcm_cache;
+
+    static uint64_t pair_key(uint32_t a, uint32_t b) {
+        return (static_cast<uint64_t>(a) << 32) | static_cast<uint64_t>(b);
+    }
+
+    static uint16_t read_u16(const std::vector<uint8_t>& b, size_t o) {
+        return static_cast<uint16_t>(b[o] | (b[o + 1] << 8));
+    }
+    static uint32_t read_u32(const std::vector<uint8_t>& b, size_t o) {
+        return static_cast<uint32_t>(b[o]) | (static_cast<uint32_t>(b[o + 1]) << 8)
+             | (static_cast<uint32_t>(b[o + 2]) << 16) | (static_cast<uint32_t>(b[o + 3]) << 24);
+    }
+    static uint64_t read_u64(const std::vector<uint8_t>& b, size_t o) {
+        return static_cast<uint64_t>(read_u32(b, o)) | (static_cast<uint64_t>(read_u32(b, o + 4)) << 32);
+    }
+    static size_t find_tag(const std::vector<uint8_t>& b, size_t start, size_t end, const char* tag, size_t len) {
+        if (end > b.size()) end = b.size();
+        if (start + len > end) return std::string::npos;
+        for (size_t i = start; i + len <= end; ++i) {
+            if (std::memcmp(b.data() + i, tag, len) == 0) return i;
+        }
+        return std::string::npos;
+    }
+
+    static double read_frm2_hz(std::ifstream& ddb, uint64_t ddb_sz, uint64_t frm_off) {
+        if (frm_off + 36 > ddb_sz) return 261.63;
+        uint8_t hdr[36];
+        ddb.seekg(static_cast<std::streamoff>(frm_off), std::ios::beg);
+        if (!ddb.read(reinterpret_cast<char*>(hdr), sizeof(hdr))) {
+            ddb.clear();
+            return 261.63;
+        }
+        if (std::memcmp(hdr, "FRM2", 4) != 0) return 261.63;
+        float hz = 0.0f;
+        std::memcpy(&hz, hdr + 32, sizeof(float));
+        if (std::isfinite(hz) && hz >= 55.0f && hz <= 1400.0f) return static_cast<double>(hz);
+        return 261.63;
+    }
+
+    static bool parse_unit(const std::vector<uint8_t>& b, size_t start, size_t end,
+                           std::ifstream& ddb, uint64_t ddb_sz, DaisyUnit& out) {
+        size_t epr = find_tag(b, start, end, "EpR", 3);
+        if (epr == std::string::npos || epr + 12 > end) return false;
+        uint32_t frame_count = read_u32(b, epr + 7);
+        uint64_t first_frm_off = 0;
+        if (frame_count > 0 && epr + 11 + 8 <= end) {
+            first_frm_off = read_u64(b, epr + 11);
+        }
+
+        auto try_desc = [&](size_t p) -> bool {
+            if (p + 18 > end) return false;
+            uint32_t sr = read_u32(b, p);
+            uint16_t ch = read_u16(b, p + 4);
+            uint32_t n = read_u32(b, p + 6);
+            uint64_t off = read_u64(b, p + 10);
+            if (sr < 8000 || sr > 192000 || ch != 1 || n < 32 || n > sr * 8) return false;
+            if (off + static_cast<uint64_t>(n) * 2ULL > ddb_sz) return false;
+            out.sample_rate = sr;
+            out.sample_count = n;
+            out.pcm_offset = off;
+            out.base_hz = first_frm_off > 0 ? read_frm2_hz(ddb, ddb_sz, first_frm_off) : 261.63;
+            return true;
+        };
+
+        if (frame_count <= 200000) {
+            size_t expected = epr + 11 + static_cast<size_t>(frame_count) * 8;
+            if (try_desc(expected)) return true;
+        }
+        // Fallback scan for 44100 Hz mono descriptor within unit bounds.
+        for (size_t p = epr + 4; p + 18 <= end; ++p) {
+            if (b[p] == 0x44 && b[p + 1] == 0xAC && b[p + 2] == 0x00 && b[p + 3] == 0x00
+                && b[p + 4] == 0x01 && b[p + 5] == 0x00) {
+                if (try_desc(p)) return true;
+            }
+        }
+        return false;
+    }
+
+    bool load(const fs::path& ddi_path, const fs::path& ddb_p) {
+        std::error_code ec;
+        auto ddi_sz = fs::file_size(ddi_path, ec);
+        if (ec || ddi_sz < 64 || ddi_sz > 32ULL * 1024ULL * 1024ULL) return false;
+        auto ddb_sz = fs::file_size(ddb_p, ec);
+        if (ec || ddb_sz < 64) return false;
+
+        std::ifstream ddi_f(ddi_path, std::ios::binary);
+        if (!ddi_f) return false;
+        std::vector<uint8_t> b(static_cast<size_t>(ddi_sz));
+        if (!ddi_f.read(reinterpret_cast<char*>(b.data()), static_cast<std::streamsize>(b.size()))) return false;
+
+        std::ifstream ddb_f(ddb_p, std::ios::binary);
+        if (!ddb_f) return false;
+        uint8_t ddb_magic[4];
+        if (!ddb_f.read(reinterpret_cast<char*>(ddb_magic), 4)) return false;
+        if (std::memcmp(ddb_magic, "FRM2", 4) != 0 && std::memcmp(ddb_magic, "SND ", 4) != 0) return false;
+
+        size_t phdc = find_tag(b, 0, std::min<size_t>(b.size(), 4096), "PHDC", 4);
+        if (phdc == std::string::npos || phdc + 16 > b.size()) return false;
+        uint32_t phdc_count = read_u32(b, phdc + 12);
+        if (phdc_count == 0 || phdc_count > 512) return false;
+
+        phonemes.clear();
+        exact_phone_to_id.clear();
+        lower_phone_to_id.clear();
+        size_t p = phdc + 16;
+        for (uint32_t i = 0; i < phdc_count && p + 31 <= b.size(); ++i, p += 31) {
+            size_t len = 0;
+            while (len < 30 && b[p + len] != 0) ++len;
+            std::string sym(reinterpret_cast<const char*>(b.data() + p), len);
+            phonemes.push_back(sym);
+            if (!sym.empty()) {
+                exact_phone_to_id.emplace(sym, i);
+                lower_phone_to_id.try_emplace(to_lower(sym), i);
+            }
+        }
+        if (phonemes.empty()) return false;
+
+        ddb_path = ddb_p;
+        ddb_size = ddb_sz;
+
+        // Parse STA -> STAu -> STAp stationary units.
+        size_t sta_off = find_tag(b, phdc + 16, b.size(), "STA ", 4);
+        size_t first_art = find_tag(b, phdc + 16, b.size(), "ART ", 4);
+        if (sta_off != std::string::npos) {
+            size_t sta_end = (first_art != std::string::npos && first_art > sta_off) ? first_art : b.size();
+            size_t stau = sta_off;
+            while ((stau = find_tag(b, stau, sta_end, "STAu", 4)) != std::string::npos) {
+                size_t next_stau = find_tag(b, stau + 4, sta_end, "STAu", 4);
+                size_t u_end = next_stau != std::string::npos ? next_stau : sta_end;
+                if (stau + 20 <= u_end) {
+                    uint32_t ph_id = read_u32(b, stau + 16);
+                    if (ph_id < phonemes.size()) {
+                        size_t sp = stau + 4;
+                        while ((sp = find_tag(b, sp, u_end, "STAp", 4)) != std::string::npos) {
+                            size_t next_sp = find_tag(b, sp + 4, u_end, "STAp", 4);
+                            size_t sp_end = next_sp != std::string::npos ? next_sp : u_end;
+                            DaisyUnit unit{};
+                            if (parse_unit(b, sp, sp_end, ddb_f, ddb_sz, unit)) {
+                                stationary[ph_id].push_back(unit);
+                            }
+                            sp = sp_end;
+                        }
+                    }
+                }
+                stau = u_end;
+            }
+        }
+
+        // Parse ART -> ARTu -> ARTp diphone transition units.
+        if (first_art != std::string::npos) {
+            uint32_t from_id = 0;
+            size_t art = first_art;
+            while (art != std::string::npos && from_id < phonemes.size()) {
+                size_t next_art = find_tag(b, art + 4, b.size(), "ART ", 4);
+                size_t art_end = next_art != std::string::npos ? next_art : b.size();
+                size_t au = art + 4;
+                while ((au = find_tag(b, au, art_end, "ARTu", 4)) != std::string::npos) {
+                    size_t next_au = find_tag(b, au + 4, art_end, "ARTu", 4);
+                    size_t au_end = next_au != std::string::npos ? next_au : art_end;
+                    if (au + 20 <= au_end) {
+                        uint32_t to_id = read_u32(b, au + 16);
+                        if (to_id < phonemes.size()) {
+                            size_t ap = au + 4;
+                            while ((ap = find_tag(b, ap, au_end, "ARTp", 4)) != std::string::npos) {
+                                size_t next_ap = find_tag(b, ap + 4, au_end, "ARTp", 4);
+                                size_t ap_end = next_ap != std::string::npos ? next_ap : au_end;
+                                DaisyUnit unit{};
+                                if (parse_unit(b, ap, ap_end, ddb_f, ddb_sz, unit)) {
+                                    articulations[pair_key(from_id, to_id)].push_back(unit);
+                                }
+                                ap = ap_end;
+                            }
+                        }
+                    }
+                    au = au_end;
+                }
+                ++from_id;
+                art = next_art;
+            }
+        }
+
+        return !stationary.empty() || !articulations.empty();
+    }
+
+    int resolve_phone_id(const std::string& raw) const {
+        std::string s = trim(raw);
+        auto colon = s.find(':');
+        if (colon != std::string::npos) s = trim(s.substr(colon + 1));
+        if (s.empty()) return -1;
+        auto it = exact_phone_to_id.find(s);
+        if (it != exact_phone_to_id.end()) return static_cast<int>(it->second);
+        std::string low = to_lower(s);
+        static const std::unordered_map<std::string, std::string> aliases = {
+            {"u", "M"}, {"uw", "M"}, {"r", "4"}, {"l", "4"}, {"sh", "S"}, {"ch", "tS"},
+            {"ny", "J"}, {"hy", "C"}, {"f", "p\\"}, {"ph", "p"}, {"kh", "k"}, {"th", "t"},
+            {"sil", "Sil"}, {"pau", "Sil"}, {"sp", "Sil"}, {"br", "Asp"}, {"ap", "Asp"},
+            {"nn", "N\\"}, {"ng", "N"}, {"aa", "a"}, {"iy", "i"}, {"eh", "e"}, {"ao", "o"},
+            {"ow", "o"}, {"jh", "dZ"}, {"y", "j"}, {"hh", "h"}, {"cl", "Sil"},
+        };
+        if (auto ait = aliases.find(low); ait != aliases.end()) {
+            if (auto eit = exact_phone_to_id.find(ait->second); eit != exact_phone_to_id.end()) {
+                return static_cast<int>(eit->second);
+            }
+        }
+        auto lit = lower_phone_to_id.find(low);
+        if (lit != lower_phone_to_id.end()) return static_cast<int>(lit->second);
+        return -1;
+    }
+
+    const DaisyUnit* pick_closest(const std::vector<DaisyUnit>& units, double target_hz) const {
+        if (units.empty()) return nullptr;
+        const DaisyUnit* best = &units.front();
+        double best_diff = std::fabs(std::log2(std::max(50.0, best->base_hz) / std::max(50.0, target_hz)));
+        for (size_t i = 1; i < units.size(); ++i) {
+            double diff = std::fabs(std::log2(std::max(50.0, units[i].base_hz) / std::max(50.0, target_hz)));
+            if (diff < best_diff) {
+                best_diff = diff;
+                best = &units[i];
+            }
+        }
+        return best;
+    }
+
+    std::shared_ptr<const WavSample> load_unit_pcm(const DaisyUnit& unit) const {
+        if (auto it = pcm_cache.find(unit.pcm_offset); it != pcm_cache.end()) {
+            return it->second;
+        }
+        if (unit.sample_count == 0 || unit.pcm_offset + static_cast<uint64_t>(unit.sample_count) * 2ULL > ddb_size) {
+            return {};
+        }
+        std::ifstream f(ddb_path, std::ios::binary);
+        if (!f) return {};
+        f.seekg(static_cast<std::streamoff>(unit.pcm_offset), std::ios::beg);
+        std::vector<int16_t> raw(unit.sample_count);
+        if (!f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size() * sizeof(int16_t)))) {
+            return {};
+        }
+        auto sample = std::make_shared<WavSample>();
+        sample->sample_rate = static_cast<int>(unit.sample_rate);
+        sample->base_hz = unit.base_hz;
+        sample->pcm.resize(unit.sample_count);
+        for (size_t i = 0; i < unit.sample_count; ++i) {
+            sample->pcm[i] = static_cast<float>(raw[i]) / 32768.0f;
+        }
+        if (pcm_cache.size() >= 192) {
+            pcm_cache.clear();
+        }
+        pcm_cache.emplace(unit.pcm_offset, sample);
+        return sample;
+    }
+};
+
 struct VoiceHandle {
     std::string bank_dir;
     std::string name;
     bool has_proprietary = false;
     bool has_open_wav = false;
     bool has_open_onnx = false;
+    bool has_daisy_db = false;
     uint32_t voice_seed = 0;
     std::unordered_map<std::string, std::shared_ptr<const WavSample>> wav_samples;
+    std::unique_ptr<DaisyDatabase> daisy;
 };
 
 uint32_t fnv1a(const std::string& text) {
@@ -572,6 +842,163 @@ void render_wav_note(const WavSample& sample, const RenderNote& note, const Rend
     }
 }
 
+void mix_daisy_slice(const WavSample& sample, size_t dst_start, size_t dst_len,
+                     const RenderNote& note, const RenderScore& score,
+                     bool loop_sustain, bool pitch_track,
+                     std::vector<float>& mix, int sr) {
+    if (dst_len == 0 || dst_start >= mix.size() || sample.pcm.size() < 32) return;
+    size_t n_samples = std::min(dst_len, mix.size() - dst_start);
+    const size_t loop_start = sample.pcm.size() / 4;
+    const size_t loop_end = std::min(sample.pcm.size() - 1,
+        std::max(loop_start + 1, (sample.pcm.size() * 3) / 4));
+    const double loop_len = static_cast<double>(loop_end - loop_start);
+    const double sr_ratio = static_cast<double>(sample.sample_rate) / static_cast<double>(sr);
+    const double xfade_len = std::min(loop_len * 0.22, 0.012 * sample.sample_rate);
+    const double attack_len = std::max(1.0, std::min(0.010 * sr, static_cast<double>(n_samples) * 0.25));
+    const double release_len = std::max(1.0, std::min(0.016 * sr, static_cast<double>(n_samples) * 0.30));
+
+    auto read_interp = [&](double pos) -> float {
+        pos = std::clamp(pos, 0.0, static_cast<double>(sample.pcm.size() - 1));
+        size_t p0 = static_cast<size_t>(pos);
+        double frac = pos - static_cast<double>(p0);
+        return static_cast<float>(sample.pcm[p0] * (1.0 - frac) + sample.pcm[std::min(p0 + 1, sample.pcm.size() - 1)] * frac);
+    };
+
+    double read_pos = 0.0;
+    double step_fallback = loop_sustain
+        ? sr_ratio
+        : std::clamp(static_cast<double>(sample.pcm.size() - 1) / static_cast<double>(std::max<size_t>(1, n_samples)), 0.35, 2.5);
+
+    for (size_t i = 0; i < n_samples; ++i) {
+        double t_global = static_cast<double>(dst_start + i) / static_cast<double>(sr);
+        double midi = sample_curve(score.pitch_curve, t_global, note.midi_tone);
+        double tone_shift = std::clamp(sample_curve(score.tone_shift, t_global, 0.0), -400.0, 400.0);
+        double gender = std::clamp(sample_curve(score.gender, t_global, 0.0), -1.0, 1.0);
+        double voicing = std::clamp(sample_curve(score.voicing, t_global, 1.0), 0.0, 1.0);
+        midi += tone_shift / 100.0;
+
+        double step = step_fallback;
+        if (pitch_track) {
+            double target_hz = 440.0 * std::pow(2.0, (midi - 69.0) / 12.0);
+            double gender_ratio = std::pow(2.0, -gender * 0.14);
+            step = std::clamp((target_hz / std::max(55.0, sample.base_hz)) * gender_ratio * sr_ratio, 0.25, 4.0);
+        }
+
+        if (loop_sustain && read_pos + 1.0 >= static_cast<double>(sample.pcm.size())) {
+            read_pos = static_cast<double>(loop_start) + std::fmod(read_pos - static_cast<double>(loop_start), loop_len);
+        } else if (!loop_sustain && read_pos >= static_cast<double>(sample.pcm.size() - 1)) {
+            break;
+        }
+
+        float s = read_interp(read_pos);
+        if (loop_sustain && xfade_len > 4.0 && read_pos >= static_cast<double>(loop_end) - xfade_len && read_pos < static_cast<double>(loop_end)) {
+            double alpha = (read_pos - (static_cast<double>(loop_end) - xfade_len)) / xfade_len;
+            double w = 0.5 - 0.5 * std::cos(kPi * std::clamp(alpha, 0.0, 1.0));
+            float s_wrap = read_interp(read_pos - loop_len);
+            s = static_cast<float>(s * (1.0 - w) + s_wrap * w);
+        }
+
+        double attack = std::min(1.0, static_cast<double>(i) / attack_len);
+        double release = std::min(1.0, static_cast<double>(n_samples - 1 - i) / release_len);
+        double env = attack * release * (0.25 + 0.75 * voicing);
+        mix[dst_start + i] += static_cast<float>(s * env * 0.90);
+
+        read_pos += step;
+        double u = static_cast<double>(i) / static_cast<double>(n_samples);
+        if (loop_sustain && read_pos >= static_cast<double>(loop_end) && u < 0.92) {
+            read_pos -= loop_len;
+        }
+    }
+}
+
+bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const RenderScore& score,
+                       const std::vector<std::string>& phones, int prev_phone_id, int& out_last_phone_id,
+                       std::vector<float>& mix, int sr) {
+    size_t start_idx = static_cast<size_t>(std::max(0.0, note.start_sec) * sr);
+    size_t end_idx = static_cast<size_t>(std::max(0.0, note.start_sec + note.duration_sec) * sr);
+    end_idx = std::min(end_idx, mix.size());
+    if (end_idx <= start_idx) return true;
+
+    std::vector<int> ids;
+    for (const auto& tok : phones) {
+        int id = db.resolve_phone_id(tok);
+        if (id >= 0) ids.push_back(id);
+    }
+    if (ids.empty()) {
+        int id = db.resolve_phone_id(note.lyric);
+        if (id >= 0) ids.push_back(id);
+    }
+    if (ids.empty()) return false;
+
+    const double target_hz = 440.0 * std::pow(2.0, (note.midi_tone - 69.0) / 12.0);
+    const int sil_id = db.resolve_phone_id("Sil");
+    const size_t total_len = end_idx - start_idx;
+    const int vowel_id = ids.back();
+    out_last_phone_id = vowel_id;
+
+    // 1. Render diphone transitions (prev -> first, and consonant(s) -> vowel).
+    size_t cursor = start_idx;
+    size_t max_onset = std::min<size_t>(total_len / 3, static_cast<size_t>(0.085 * sr));
+    bool rendered_any = false;
+    int prev = prev_phone_id >= 0 ? prev_phone_id : (sil_id >= 0 ? sil_id : ids.front());
+
+    for (size_t k = 0; k < ids.size(); ++k) {
+        int cur = ids[k];
+        auto ait = db.articulations.find(DaisyDatabase::pair_key(static_cast<uint32_t>(prev), static_cast<uint32_t>(cur)));
+        if (ait == db.articulations.end() && sil_id >= 0 && prev != sil_id) {
+            ait = db.articulations.find(DaisyDatabase::pair_key(static_cast<uint32_t>(sil_id), static_cast<uint32_t>(cur)));
+        }
+        if (ait != db.articulations.end()) {
+            if (const DaisyUnit* u = db.pick_closest(ait->second, target_hz)) {
+                if (auto pcm = db.load_unit_pcm(*u)) {
+                    size_t seg_len = (k + 1 < ids.size())
+                        ? std::min<size_t>(max_onset / std::max<size_t>(1, ids.size() - 1), pcm->pcm.size())
+                        : std::min<size_t>(std::min<size_t>(total_len / 2, static_cast<size_t>(0.095 * sr)), pcm->pcm.size());
+                    if (seg_len > 0 && cursor < end_idx) {
+                        mix_daisy_slice(*pcm, cursor, std::min(seg_len, end_idx - cursor), note, score,
+                                        /*loop_sustain=*/false, /*pitch_track=*/(k + 1 == ids.size()), mix, sr);
+                        rendered_any = true;
+                        if (k + 1 < ids.size()) {
+                            cursor = std::min(end_idx, cursor + (seg_len * 3) / 4);
+                        }
+                    }
+                }
+            }
+        }
+        prev = cur;
+    }
+
+    // 2. Render sustained stationary vowel/sonorant nucleus with pitch tracking.
+    auto sit = db.stationary.find(static_cast<uint32_t>(vowel_id));
+    if (sit != db.stationary.end()) {
+        if (const DaisyUnit* u = db.pick_closest(sit->second, target_hz)) {
+            if (auto pcm = db.load_unit_pcm(*u)) {
+                size_t sustain_start = std::min(cursor, end_idx);
+                if (sustain_start < end_idx) {
+                    mix_daisy_slice(*pcm, sustain_start, end_idx - sustain_start, note, score,
+                                    /*loop_sustain=*/true, /*pitch_track=*/true, mix, sr);
+                    rendered_any = true;
+                }
+            }
+        }
+    } else if (!rendered_any) {
+        // Fallback: if phoneme has no stationary unit (e.g. standalone consonant), try Sil->phone articulation.
+        if (sil_id >= 0) {
+            auto ait = db.articulations.find(DaisyDatabase::pair_key(static_cast<uint32_t>(sil_id), static_cast<uint32_t>(vowel_id)));
+            if (ait != db.articulations.end()) {
+                if (const DaisyUnit* u = db.pick_closest(ait->second, target_hz)) {
+                    if (auto pcm = db.load_unit_pcm(*u)) {
+                        mix_daisy_slice(*pcm, start_idx, total_len, note, score, false, false, mix, sr);
+                        rendered_any = true;
+                    }
+                }
+            }
+        }
+    }
+
+    return rendered_any;
+}
+
 void render_formant_note(const VoiceHandle& h, const RenderNote& note, const RenderScore& score,
                          const std::vector<std::string>& phones, std::vector<float>& mix, int sr) {
     size_t start_idx = static_cast<size_t>(std::max(0.0, note.start_sec) * sr);
@@ -727,6 +1154,8 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
     // Recursive scan across nested subdirectories (e.g. VoiceDB/, samples/, wav/, models/).
     std::vector<fs::path> oto_files;
     std::vector<fs::path> wav_files;
+    std::vector<fs::path> ddi_files;
+    std::vector<fs::path> ddb_files;
     for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (ec) {
@@ -742,7 +1171,13 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
         std::string ext = to_lower(it->path().extension().string());
         if (fname == "oto.ini") {
             oto_files.push_back(it->path());
-        } else if (ext == ".ddb" || ext == ".ddi" || ext == ".vvd" || ext == ".vdb" || ext == ".v4db" ||
+        } else if (ext == ".ddi") {
+            h->has_proprietary = true;
+            ddi_files.push_back(it->path());
+        } else if (ext == ".ddb") {
+            h->has_proprietary = true;
+            ddb_files.push_back(it->path());
+        } else if (ext == ".vvd" || ext == ".vdb" || ext == ".v4db" ||
             ext == ".v5db" || ext == ".v6" || ext == ".v6db" || ext == ".vvoice" || ext == ".v6voice" || ext == ".vbank") {
             h->has_proprietary = true;
         } else if (ext == ".onnx") {
@@ -750,6 +1185,23 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
         } else if (ext == ".wav") {
             wav_files.push_back(it->path());
         }
+    }
+
+    // Index unencrypted Vocaloid 3/4 Daisy (.ddi + .ddb) voicebank if present.
+    std::sort(ddi_files.begin(), ddi_files.end());
+    std::sort(ddb_files.begin(), ddb_files.end());
+    for (const auto& ddi_path : ddi_files) {
+        std::string stem = to_lower(ddi_path.stem().string());
+        for (const auto& ddb_path : ddb_files) {
+            if (to_lower(ddb_path.stem().string()) != stem) continue;
+            auto db = std::make_unique<DaisyDatabase>();
+            if (db->load(ddi_path, ddb_path)) {
+                h->daisy = std::move(db);
+                h->has_daisy_db = true;
+                break;
+            }
+        }
+        if (h->has_daisy_db) break;
     }
 
     // 同名录音可能位于不同音色子目录；按真实路径复用 PCM，并按稳定顺序建立索引。
@@ -865,10 +1317,23 @@ float* render_impl(void* handle, const char* score_json, size_t* out_len) {
     total_samples = std::min<size_t>(total_samples, static_cast<size_t>(score.sample_rate) * 600);
     std::vector<float> mix(total_samples, 0.0f);
 
+    int prev_daisy_phone = -1;
+    double prev_note_end = -1.0;
     for (const auto& note : score.notes) {
         std::vector<std::string> phones = split_phones(note.phoneme);
         if (const WavSample* wav = find_wav_sample(*h, note, phones)) {
             render_wav_note(*wav, note, score, mix, score.sample_rate);
+        } else if (h->has_daisy_db && h->daisy) {
+            if (prev_note_end < 0.0 || note.start_sec - prev_note_end > 0.05) {
+                prev_daisy_phone = -1;
+            }
+            int last_phone = -1;
+            if (!render_daisy_note(*h->daisy, note, score, phones, prev_daisy_phone, last_phone, mix, score.sample_rate)) {
+                set_error("Original bank audio is unavailable for one or more phonemes");
+                return nullptr;
+            }
+            prev_daisy_phone = last_phone;
+            prev_note_end = note.start_sec + note.duration_sec;
         } else {
             set_error("Original bank audio is unavailable for one or more phonemes");
             return nullptr;
@@ -905,7 +1370,7 @@ char* speakers_impl(void* handle) {
     }
     auto* h = static_cast<VoiceHandle*>(handle);
     std::string engine = VOCALOID_FAMILY == 6 ? "Vocaloid6" : "Vocaloid4";
-    std::string mode = h->has_open_wav ? "open_wav" : "unavailable";
+    std::string mode = h->has_daisy_db ? "daisy_ddb" : (h->has_open_wav ? "open_wav" : "unavailable");
     std::string escaped;
     for (char c : h->name) {
         if (c == '"' || c == '\\') escaped.push_back('\\');

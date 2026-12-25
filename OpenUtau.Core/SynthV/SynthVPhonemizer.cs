@@ -5,18 +5,32 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using OpenUtau.Api;
+using OpenUtau.Core.G2p;
 using OpenUtau.Core.Ustx;
+using Pinyin;
 
 namespace OpenUtau.Core.SynthV {
 
     public abstract class SynthVBasePhonemizer : Phonemizer {
         protected string defaultLanguage = "japanese";
         protected string? fixedLanguage;
+        protected IReadOnlyList<string>? supportedLanguages;
+
+        private static readonly Lazy<ArpabetG2p?> EnglishG2p = new(() => {
+            try {
+                return new ArpabetG2p();
+            } catch {
+                return null;
+            }
+        });
 
         public override void SetSinger(USinger singer) {
             if (singer is SynthVSinger sv) {
                 sv.EnsureLoaded();
                 defaultLanguage = sv.DefaultLanguage;
+                supportedLanguages = sv.SupportedLanguages;
+            } else {
+                supportedLanguages = null;
             }
         }
 
@@ -56,17 +70,26 @@ namespace OpenUtau.Core.SynthV {
                 language = DetectLanguage(lyric, defaultLanguage);
             }
 
-            var phonemes = ConvertToPhonemes(lyric, language);
+            bool nativePortuguese = supportedLanguages == null
+                || supportedLanguages.Any(l => string.Equals(l, "portuguese", StringComparison.OrdinalIgnoreCase));
+            string effectiveLanguage = language;
+            List<string> phonemes;
+            if (string.Equals(language, "portuguese", StringComparison.OrdinalIgnoreCase) && !nativePortuguese) {
+                effectiveLanguage = "spanish";
+                phonemes = ConvertPortugueseToSpanishXSampa(lyric);
+            } else {
+                phonemes = ConvertToPhonemes(lyric, language);
+            }
             if (phonemes.Count == 0) {
                 return MakeSimpleResult("sil");
             }
 
             // Prefix with language when cross-lingual so SynthVRenderer can tag each note's language accurately.
-            bool tagLanguage = !string.Equals(language, defaultLanguage, StringComparison.OrdinalIgnoreCase);
+            bool tagLanguage = !string.Equals(effectiveLanguage, defaultLanguage, StringComparison.OrdinalIgnoreCase);
             var outPhones = new Phoneme[phonemes.Count];
             int step = Math.Max(1, note.duration / Math.Max(1, phonemes.Count));
             for (int i = 0; i < phonemes.Count; i++) {
-                string sym = tagLanguage && i == 0 ? $"{language}:{phonemes[i]}" : phonemes[i];
+                string sym = tagLanguage && i == 0 ? $"{effectiveLanguage}:{phonemes[i]}" : phonemes[i];
                 outPhones[i] = new Phoneme {
                     phoneme = sym,
                     position = i == 0 ? 0 : i * step,
@@ -188,17 +211,40 @@ namespace OpenUtau.Core.SynthV {
 
         private static List<string> ConvertMandarin(string text) {
             string trimmed = text.Trim();
+            if (string.IsNullOrEmpty(trimmed)) return new List<string> { "sil" };
+
             if (ZhCommonHanziToPinyin.TryGetValue(trimmed, out string? mappedPinyin)) {
-                trimmed = mappedPinyin;
+                return ConvertMandarinSyllable(mappedPinyin);
             }
-            string lower = trimmed.ToLowerInvariant()
+
+            // Support any Mandarin Hanzi via Pinyin (multi-character lyrics split into syllables).
+            if (trimmed.Any(c => Pinyin.Pinyin.Instance.IsHanzi(c.ToString()))) {
+                var allPhones = new List<string>();
+                foreach (char c in trimmed) {
+                    string ch = c.ToString();
+                    if (Pinyin.Pinyin.Instance.IsHanzi(ch)) {
+                        string py = ZhCommonHanziToPinyin.TryGetValue(ch, out string? known)
+                            ? known
+                            : Pinyin.Pinyin.Instance.HanziToPinyin(ch, ManTone.Style.NORMAL, Pinyin.Error.Default, false, false, false)
+                                .ToStrList().FirstOrDefault() ?? ch;
+                        allPhones.AddRange(ConvertMandarinSyllable(py));
+                    }
+                }
+                if (allPhones.Count > 0) return allPhones;
+            }
+
+            return ConvertMandarinSyllable(trimmed);
+        }
+
+        private static List<string> ConvertMandarinSyllable(string syllable) {
+            string lower = syllable.Trim().ToLowerInvariant()
                 .Replace("u:", "v").Replace("ü", "v")
                 .TrimEnd('1', '2', '3', '4', '5');
             if (string.IsNullOrEmpty(lower)) return new List<string> { "sil" };
 
-            if (lower == "er") return new List<string> { "@", "r\\" };
+            if (lower == "er") return new List<string> { "@", "r\\`" };
 
-            // Split standard pinyin initial + final and map to SynthV mandarin-xsampa symbols.
+            // Split standard pinyin initial + final and map to official SynthV mandarin-xsampa-phones.txt symbols.
             string initial = string.Empty;
             string finalPart = lower;
             foreach (var cand in new[] { "zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x", "r", "z", "c", "s", "y", "w" }) {
@@ -252,6 +298,23 @@ namespace OpenUtau.Core.SynthV {
             if (EnCommonWords.TryGetValue(lower, out var mapped)) {
                 return mapped.ToList();
             }
+
+            var g2p = EnglishG2p.Value;
+            if (g2p != null) {
+                try {
+                    var predicted = g2p.Query(lower);
+                    if (predicted != null && predicted.Length > 0) {
+                        var valid = predicted
+                            .Select(p => p.Trim().ToLowerInvariant())
+                            .Where(p => EnValidArpabet.Contains(p))
+                            .ToList();
+                        if (valid.Count > 0) return valid;
+                    }
+                } catch {
+                    // Fall back to deterministic rule-based G2P below.
+                }
+            }
+
             var phones = new List<string>();
             int i = 0;
             while (i < lower.Length) {
@@ -272,6 +335,8 @@ namespace OpenUtau.Core.SynthV {
         }
 
         private static List<string> ConvertSpanishPortuguese(string text) {
+            // Emits only official SynthV spanish-xsampa-phones.txt tokens:
+            // a e i o u U I y ll b B d D g k p t l rr r m n N J f s C sh ch x
             string lower = text.Trim().ToLowerInvariant()
                 .Replace('á', 'a').Replace('à', 'a').Replace('â', 'a').Replace('ã', 'a')
                 .Replace('é', 'e').Replace('ê', 'e')
@@ -284,8 +349,9 @@ namespace OpenUtau.Core.SynthV {
             while (i < lower.Length) {
                 if (i + 1 < lower.Length) {
                     string di = lower.Substring(i, 2);
-                    if (di == "ch") { phones.Add("tS"); i += 2; continue; }
-                    if (di == "ll" || di == "lh") { phones.Add("jj"); i += 2; continue; }
+                    if (di == "ch") { phones.Add("ch"); i += 2; continue; }
+                    if (di == "sh") { phones.Add("sh"); i += 2; continue; }
+                    if (di == "ll" || di == "lh") { phones.Add("ll"); i += 2; continue; }
                     if (di == "rr") { phones.Add("rr"); i += 2; continue; }
                     if (di == "nh") { phones.Add("J"); i += 2; continue; }
                     if (di == "qu") { phones.Add("k"); i += 2; continue; }
@@ -295,8 +361,11 @@ namespace OpenUtau.Core.SynthV {
                 switch (c) {
                     case 'a': case 'e': case 'i': case 'o': case 'u':
                     case 'p': case 'b': case 't': case 'd': case 'k': case 'g':
-                    case 'f': case 's': case 'm': case 'n': case 'l': case 'r': case 'w':
+                    case 'f': case 's': case 'm': case 'n': case 'l': case 'r':
                         phones.Add(c.ToString());
+                        break;
+                    case 'w':
+                        phones.Add("U");
                         break;
                     case 'c':
                         phones.Add(i < lower.Length && lower[i] is 'e' or 'i' ? "s" : "k");
@@ -320,10 +389,69 @@ namespace OpenUtau.Core.SynthV {
                         phones.Add("k"); phones.Add("s");
                         break;
                     case 'y':
-                        phones.Add(i < lower.Length && "aeiou".Contains(lower[i]) ? "jj" : "i");
+                        phones.Add(i < lower.Length && "aeiou".Contains(lower[i]) ? "ll" : "i");
                         break;
                     case 'h':
                         break; // silent in Spanish/Portuguese
+                }
+            }
+            return phones.Count > 0 ? phones : new List<string> { "a" };
+        }
+
+        public static List<string> ConvertPortugueseToSpanishXSampa(string text) {
+            // Cross-lingual PT-BR -> official SynthV spanish-xsampa-phones.txt tokens
+            // for voices that support Spanish but not native Portuguese.
+            string lower = text.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(lower)) return new List<string> { "a" };
+
+            var phones = new List<string>();
+            int i = 0;
+            while (i < lower.Length) {
+                if (i + 1 < lower.Length) {
+                    string di = lower.Substring(i, 2);
+                    if (di == "ão") { phones.Add("a"); phones.Add("U"); i += 2; continue; }
+                    if (di == "õe") { phones.Add("o"); phones.Add("I"); i += 2; continue; }
+                    if (di == "ãe") { phones.Add("a"); phones.Add("I"); i += 2; continue; }
+                    if (di == "lh") { phones.Add("ll"); i += 2; continue; }
+                    if (di == "nh") { phones.Add("J"); i += 2; continue; }
+                    if (di == "ch" || di == "sh") { phones.Add("sh"); i += 2; continue; }
+                    if (di == "rr") { phones.Add("x"); i += 2; continue; }
+                    if (di == "ss") { phones.Add("s"); i += 2; continue; }
+                    if (di == "qu") { phones.Add("k"); i += 2; continue; }
+                    if (di == "gu" && i + 2 < lower.Length && lower[i + 2] is 'e' or 'i' or 'é' or 'ê' or 'í') { phones.Add("g"); i += 2; continue; }
+                    if (di is "ti" or "tí") { phones.Add("ch"); phones.Add("i"); i += 2; continue; }
+                    if (di is "di" or "dí") { phones.Add("d"); phones.Add("i"); i += 2; continue; }
+                }
+                char c = lower[i++];
+                switch (c) {
+                    case 'a': case 'á': case 'à': case 'â': case 'ã': phones.Add("a"); break;
+                    case 'e': case 'é': case 'ê': phones.Add("e"); break;
+                    case 'i': case 'í': phones.Add("i"); break;
+                    case 'o': case 'ó': case 'ô': case 'õ': phones.Add("o"); break;
+                    case 'u': case 'ú': case 'ü': phones.Add("u"); break;
+                    case 'p': case 'b': case 't': case 'd': case 'k': case 'g':
+                    case 'f': case 'm': case 'n':
+                        phones.Add(c.ToString());
+                        break;
+                    case 'v': phones.Add("b"); break;
+                    case 'w': phones.Add("U"); break;
+                    case 'z': case 's': case 'ç': phones.Add("s"); break;
+                    case 'l': {
+                        bool beforeVowel = i < lower.Length && "aáàâãeéêiíoóôõuú".Contains(lower[i]);
+                        phones.Add(beforeVowel ? "l" : "U");
+                        break;
+                    }
+                    case 'r':
+                        phones.Add(i == 1 ? "x" : "r");
+                        break;
+                    case 'c':
+                        phones.Add(i < lower.Length && lower[i] is 'e' or 'i' or 'é' or 'ê' or 'í' ? "s" : "k");
+                        break;
+                    case 'j': phones.Add("ll"); break;
+                    case 'x': phones.Add("sh"); break;
+                    case 'q': phones.Add("k"); break;
+                    case 'y': phones.Add("i"); break;
+                    case 'h': break;
                 }
             }
             return phones.Count > 0 ? phones : new List<string> { "a" };
@@ -407,6 +535,8 @@ namespace OpenUtau.Core.SynthV {
             if (YueCommonChars.TryGetValue(trimmed, out string? jyut)) trimmed = jyut;
             string lower = trimmed.ToLowerInvariant().TrimEnd('1', '2', '3', '4', '5', '6');
             if (string.IsNullOrEmpty(lower)) return new List<string> { "sil" };
+            if (lower == "m") return new List<string> { "m=" };
+            if (lower == "ng") return new List<string> { "N=" };
 
             string initial = string.Empty;
             string finalPart = lower;
@@ -425,15 +555,19 @@ namespace OpenUtau.Core.SynthV {
             if (YueFinalToXSampa.TryGetValue(finalPart, out var finPhones)) {
                 phones.AddRange(finPhones);
             } else {
-                // Decompose vowel + optional coda
+                // Decompose vowel + optional official Cantonese coda token
                 foreach (char c in finalPart) {
                     switch (c) {
                         case 'a': phones.Add("a"); break;
                         case 'e': phones.Add("E"); break;
-                        case 'i': phones.Add("i"); break;
+                        case 'i': phones.Add(phones.Count > 0 ? ":i" : "i"); break;
                         case 'o': phones.Add("O"); break;
-                        case 'u': phones.Add("u"); break;
-                        case 'm': case 'n': case 'p': case 't': case 'k': phones.Add(c.ToString()); break;
+                        case 'u': phones.Add(phones.Count > 0 ? ":u" : "u"); break;
+                        case 'm': phones.Add(":m"); break;
+                        case 'n': phones.Add(":n"); break;
+                        case 'p': phones.Add(":p_}"); break;
+                        case 't': phones.Add(":t_}"); break;
+                        case 'k': phones.Add(":k_}"); break;
                     }
                 }
             }
@@ -441,7 +575,8 @@ namespace OpenUtau.Core.SynthV {
         }
 
         private static List<string> ConvertKorean(string text) {
-            // Full Unicode Hangul syllable decomposition (U+AC00..U+D7A3) for SynthV Studio 2 Korean voices (e.g. Toi, Kaion, UNI SV2).
+            // Full Unicode Hangul syllable decomposition (U+AC00..U+D7A3) emitting only official
+            // SynthV korean-xsampa-phones.txt tokens: 4 6 b d dz\ e_o g h i j ts\h k k_t l M M_ m n N o p p_t s s_t t t_t ts\_h u V w.
             var phones = new List<string>();
             bool anyHangul = false;
             foreach (char c in text) {
@@ -458,68 +593,91 @@ namespace OpenUtau.Core.SynthV {
             }
             if (anyHangul && phones.Count > 0) return phones;
 
-            // Romanized Korean fallback (e.g. "sa", "rang", "hae", "yo", "an", "nyeong").
+            // Romanized Korean fallback using official korean-xsampa-phones.txt tokens.
             string lower = text.Trim().ToLowerInvariant();
             int pos = 0;
             while (pos < lower.Length) {
                 if (pos + 2 <= lower.Length) {
                     string tri = pos + 3 <= lower.Length ? lower.Substring(pos, 3) : string.Empty;
-                    if (tri == "yeo") { phones.Add("y"); phones.Add("o"); pos += 3; continue; }
+                    if (tri == "yeo") { phones.Add("j"); phones.Add("V"); pos += 3; continue; }
                     string di = lower.Substring(pos, 2);
                     if (di == "ng") { phones.Add("N"); pos += 2; continue; }
-                    if (di == "ch") { phones.Add("ch"); pos += 2; continue; }
-                    if (di == "sh") { phones.Add("sh"); pos += 2; continue; }
-                    if (di == "eo") { phones.Add("o"); pos += 2; continue; }
-                    if (di == "eu") { phones.Add("u"); pos += 2; continue; }
-                    if (di == "ae") { phones.Add("e"); pos += 2; continue; }
-                    if (di == "ya") { phones.Add("y"); phones.Add("a"); pos += 2; continue; }
-                    if (di == "yo") { phones.Add("y"); phones.Add("o"); pos += 2; continue; }
-                    if (di == "yu") { phones.Add("y"); phones.Add("u"); pos += 2; continue; }
-                    if (di == "wa") { phones.Add("w"); phones.Add("a"); pos += 2; continue; }
-                    if (di == "wo") { phones.Add("w"); phones.Add("o"); pos += 2; continue; }
+                    if (di == "ch") { phones.Add("ts\\_h"); pos += 2; continue; }
+                    if (di == "sh") { phones.Add("s"); pos += 2; continue; }
+                    if (di == "eo") { phones.Add("V"); pos += 2; continue; }
+                    if (di == "eu") { phones.Add("M"); pos += 2; continue; }
+                    if (di == "ae") { phones.Add("e_o"); pos += 2; continue; }
+                    if (di == "ya") { phones.Add("j"); phones.Add("6"); pos += 2; continue; }
+                    if (di == "yo") { phones.Add("j"); phones.Add("o"); pos += 2; continue; }
+                    if (di == "yu") { phones.Add("j"); phones.Add("u"); pos += 2; continue; }
+                    if (di == "ye") { phones.Add("j"); phones.Add("e_o"); pos += 2; continue; }
+                    if (di == "wa") { phones.Add("w"); phones.Add("6"); pos += 2; continue; }
+                    if (di == "wo") { phones.Add("w"); phones.Add("V"); pos += 2; continue; }
+                    if (di == "we") { phones.Add("w"); phones.Add("e_o"); pos += 2; continue; }
+                    if (di == "wi") { phones.Add("w"); phones.Add("i"); pos += 2; continue; }
+                    if (di == "ui") { phones.Add("M_"); pos += 2; continue; }
                 }
                 char ch = lower[pos++];
-                if ("aeiougknmdbpstjhrlwy".Contains(ch)) {
-                    phones.Add(ch == 'l' ? "r" : ch.ToString());
+                switch (ch) {
+                    case 'a': phones.Add("6"); break;
+                    case 'e': phones.Add("e_o"); break;
+                    case 'i': case 'o': case 'u':
+                    case 'g': case 'k': case 'n': case 'm': case 'd': case 'b':
+                    case 'p': case 's': case 't': case 'h': case 'l': case 'w':
+                        phones.Add(ch.ToString());
+                        break;
+                    case 'r': phones.Add("4"); break;
+                    case 'j': phones.Add("dz\\"); break;
+                    case 'y': phones.Add("j"); break;
                 }
             }
-            return phones.Count > 0 ? phones : new List<string> { "a" };
+            return phones.Count > 0 ? phones : new List<string> { "6" };
         }
 
         private static readonly string[] KoChoseong = {
-            "g", "k", "n", "d", "t", "r", "m", "b", "p", "s", "s", "", "j", "j", "ch", "k", "t", "p", "h",
+            "g", "k_t", "n", "d", "t_t", "4", "m", "b", "p_t", "s", "s_t", "", "dz\\", "ts\\h", "ts\\_h", "k", "t", "p", "h",
         };
         private static readonly string[][] KoJungseong = {
-            new[] { "a" }, new[] { "e" }, new[] { "y", "a" }, new[] { "y", "e" },
-            new[] { "o" }, new[] { "e" }, new[] { "y", "o" }, new[] { "y", "e" },
-            new[] { "o" }, new[] { "w", "a" }, new[] { "w", "e" }, new[] { "w", "e" },
-            new[] { "y", "o" }, new[] { "u" }, new[] { "w", "o" }, new[] { "w", "e" },
-            new[] { "w", "i" }, new[] { "y", "u" }, new[] { "u" }, new[] { "u", "i" },
+            new[] { "6" }, new[] { "e_o" }, new[] { "j", "6" }, new[] { "j", "e_o" },
+            new[] { "V" }, new[] { "e_o" }, new[] { "j", "V" }, new[] { "j", "e_o" },
+            new[] { "o" }, new[] { "w", "6" }, new[] { "w", "e_o" }, new[] { "w", "e_o" },
+            new[] { "j", "o" }, new[] { "u" }, new[] { "w", "V" }, new[] { "w", "e_o" },
+            new[] { "w", "i" }, new[] { "j", "u" }, new[] { "M" }, new[] { "M_" },
             new[] { "i" },
         };
         private static readonly string[] KoJongseong = {
-            "", "k", "k", "k", "n", "n", "n", "t", "r", "k", "m", "p", "r", "r", "p", "r",
-            "m", "p", "p", "t", "t", "N", "t", "t", "k", "t", "p", "t",
+            "", "k_t", "k_t", "k_t", "n", "n", "n", "t_t", "l", "k_t", "m", "p_t", "l", "l", "p_t", "l",
+            "m", "p_t", "p_t", "t_t", "t_t", "N", "t_t", "t_t", "k_t", "t_t", "p_t", "t_t",
         };
 
         private static readonly Dictionary<string, string[]> YueInitialToXSampa = new(StringComparer.Ordinal) {
-            ["b"] = new[] { "p" }, ["p"] = new[] { "p_h" }, ["m"] = new[] { "m" }, ["f"] = new[] { "f" },
-            ["d"] = new[] { "t" }, ["t"] = new[] { "t_h" }, ["n"] = new[] { "n" }, ["l"] = new[] { "l" },
-            ["g"] = new[] { "k" }, ["k"] = new[] { "k_h" }, ["ng"] = new[] { "N" }, ["h"] = new[] { "h" },
-            ["gw"] = new[] { "k", "w" }, ["kw"] = new[] { "k_h", "w" },
-            ["z"] = new[] { "ts" }, ["c"] = new[] { "ts_h" }, ["s"] = new[] { "s" },
+            ["b"] = new[] { "p" }, ["p"] = new[] { "ph" }, ["m"] = new[] { "m" }, ["f"] = new[] { "f" },
+            ["d"] = new[] { "t" }, ["t"] = new[] { "th" }, ["n"] = new[] { "n" }, ["l"] = new[] { "l" },
+            ["g"] = new[] { "k" }, ["k"] = new[] { "kh" }, ["ng"] = new[] { "N" }, ["h"] = new[] { "h" },
+            ["gw"] = new[] { "kw" }, ["kw"] = new[] { "kwh" },
+            ["z"] = new[] { "ts" }, ["c"] = new[] { "tsh" }, ["s"] = new[] { "s" },
             ["j"] = new[] { "j" }, ["w"] = new[] { "w" },
         };
 
         private static readonly Dictionary<string, string[]> YueFinalToXSampa = new(StringComparer.Ordinal) {
             ["aa"] = new[] { "a" }, ["a"] = new[] { "a" }, ["e"] = new[] { "E" }, ["i"] = new[] { "i" },
             ["o"] = new[] { "O" }, ["u"] = new[] { "u" }, ["yu"] = new[] { "y" }, ["oe"] = new[] { "9" },
-            ["aai"] = new[] { "a", "i" }, ["ai"] = new[] { "6", "i" }, ["aau"] = new[] { "a", "u" }, ["au"] = new[] { "6", "u" },
-            ["aan"] = new[] { "a", "n" }, ["an"] = new[] { "6", "n" }, ["aang"] = new[] { "a", "N" }, ["ang"] = new[] { "6", "N" },
-            ["aam"] = new[] { "a", "m" }, ["am"] = new[] { "6", "m" },
-            ["ei"] = new[] { "e", "i" }, ["eng"] = new[] { "E", "N" }, ["in"] = new[] { "i", "n" }, ["ing"] = new[] { "I", "N" },
-            ["oi"] = new[] { "O", "i" }, ["on"] = new[] { "O", "n" }, ["ong"] = new[] { "O", "N" }, ["ou"] = new[] { "o", "u" },
-            ["ui"] = new[] { "u", "i" }, ["un"] = new[] { "u", "n" }, ["ung"] = new[] { "U", "N" },
+            ["aai"] = new[] { "a", ":i" }, ["ai"] = new[] { "6", ":i" }, ["aau"] = new[] { "a", ":u" }, ["au"] = new[] { "6", ":u" },
+            ["aan"] = new[] { "a", ":n" }, ["an"] = new[] { "6", ":n" }, ["aang"] = new[] { "a", ":N" }, ["ang"] = new[] { "6", ":N" },
+            ["aam"] = new[] { "a", ":m" }, ["am"] = new[] { "6", ":m" },
+            ["aap"] = new[] { "a", ":p_}" }, ["ap"] = new[] { "6", ":p_}" },
+            ["aat"] = new[] { "a", ":t_}" }, ["at"] = new[] { "6", ":t_}" },
+            ["aak"] = new[] { "a", ":k_}" }, ["ak"] = new[] { "6", ":k_}" },
+            ["ei"] = new[] { "e", ":i" }, ["eng"] = new[] { "E", ":N" }, ["ek"] = new[] { "E", ":k_}" },
+            ["in"] = new[] { "i", ":n" }, ["im"] = new[] { "i", ":m" }, ["ing"] = new[] { "I", ":N" },
+            ["ip"] = new[] { "i", ":p_}" }, ["it"] = new[] { "i", ":t_}" }, ["ik"] = new[] { "I", ":k_}" },
+            ["oi"] = new[] { "O", ":i" }, ["on"] = new[] { "O", ":n" }, ["ong"] = new[] { "O", ":N" },
+            ["ot"] = new[] { "O", ":t_}" }, ["ok"] = new[] { "O", ":k_}" }, ["ou"] = new[] { "o", ":u" },
+            ["ui"] = new[] { "u", ":i" }, ["un"] = new[] { "u", ":n" }, ["ung"] = new[] { "U", ":N" },
+            ["ut"] = new[] { "u", ":t_}" }, ["uk"] = new[] { "U", ":k_}" },
+            ["yun"] = new[] { "y", ":n" }, ["yut"] = new[] { "y", ":t_}" },
+            ["eoi"] = new[] { "8", ":i" }, ["eon"] = new[] { "8", ":n" }, ["eot"] = new[] { "8", ":t_}" },
+            ["oeng"] = new[] { "9", ":N" }, ["oek"] = new[] { "9", ":k_}" },
         };
 
         private static readonly Dictionary<string, string> YueCommonChars = new(StringComparer.Ordinal) {
@@ -574,31 +732,31 @@ namespace OpenUtau.Core.SynthV {
         };
 
         private static readonly Dictionary<string, string> ZhInitialToXSampa = new(StringComparer.Ordinal) {
-            ["b"] = "p", ["p"] = "p_h", ["m"] = "m", ["f"] = "f",
-            ["d"] = "t", ["t"] = "t_h", ["n"] = "n", ["l"] = "l",
-            ["g"] = "k", ["k"] = "k_h", ["h"] = "x",
-            ["j"] = "ts\\", ["q"] = "ts\\_h", ["x"] = "s\\",
-            ["zh"] = "ts`", ["ch"] = "ts`_h", ["sh"] = "s`", ["r"] = "z`",
-            ["z"] = "ts", ["c"] = "ts_h", ["s"] = "s",
+            ["b"] = "p", ["p"] = "ph", ["m"] = "m", ["f"] = "f",
+            ["d"] = "t", ["t"] = "th", ["n"] = "n", ["l"] = "l",
+            ["g"] = "k", ["k"] = "kh", ["h"] = "x",
+            ["j"] = "ts\\", ["q"] = "ts\\h", ["x"] = "s\\",
+            ["zh"] = "ts`", ["ch"] = "ts`h", ["sh"] = "s`", ["r"] = "z`",
+            ["z"] = "ts", ["c"] = "tsh", ["s"] = "s",
         };
 
         private static readonly Dictionary<string, string[]> ZhFinalToXSampa = new(StringComparer.Ordinal) {
             ["a"] = new[] { "a" }, ["o"] = new[] { "o" }, ["e"] = new[] { "7" },
             ["i"] = new[] { "i" }, ["u"] = new[] { "u" }, ["v"] = new[] { "y" },
-            ["ai"] = new[] { "a", "I" }, ["ei"] = new[] { "e", "I" },
-            ["ao"] = new[] { "a", "U" }, ["ou"] = new[] { "@", "U" },
-            ["an"] = new[] { "a", "n" }, ["en"] = new[] { "@", "n" },
-            ["ang"] = new[] { "A", "N" }, ["eng"] = new[] { "@", "N" }, ["ong"] = new[] { "u", "N" },
-            ["ia"] = new[] { "j", "a" }, ["ie"] = new[] { "j", "E" },
-            ["iao"] = new[] { "j", "a", "U" }, ["iu"] = new[] { "j", "@", "U" }, ["iou"] = new[] { "j", "@", "U" },
-            ["ian"] = new[] { "j", "E", "n" }, ["in"] = new[] { "i", "n" },
-            ["iang"] = new[] { "j", "A", "N" }, ["ing"] = new[] { "i", "N" }, ["iong"] = new[] { "j", "u", "N" },
-            ["ua"] = new[] { "w", "a" }, ["uo"] = new[] { "w", "o" },
-            ["uai"] = new[] { "w", "a", "I" }, ["ui"] = new[] { "w", "e", "I" }, ["uei"] = new[] { "w", "e", "I" },
-            ["uan"] = new[] { "w", "a", "n" }, ["un"] = new[] { "w", "@", "n" }, ["uen"] = new[] { "w", "@", "n" },
-            ["uang"] = new[] { "w", "A", "N" },
-            ["ve"] = new[] { "H", "E" }, ["ue"] = new[] { "H", "E" },
-            ["van"] = new[] { "H", "E", "n" }, ["vn"] = new[] { "y", "n" },
+            ["ai"] = new[] { "a", ":\\i" }, ["ei"] = new[] { "e", ":\\i" },
+            ["ao"] = new[] { "AU" }, ["ou"] = new[] { "@U" },
+            ["an"] = new[] { "a", ":n" }, ["en"] = new[] { "@", ":n" },
+            ["ang"] = new[] { "A", "N" }, ["eng"] = new[] { "@", "N" }, ["ong"] = new[] { "U", "N" },
+            ["ia"] = new[] { "ia" }, ["ie"] = new[] { "ie" },
+            ["iao"] = new[] { "iAU" }, ["iu"] = new[] { "i@U" }, ["iou"] = new[] { "i@U" },
+            ["ian"] = new[] { "iE", ":n" }, ["in"] = new[] { "i", ":n" },
+            ["iang"] = new[] { "iA", "N" }, ["ing"] = new[] { "i", "N" }, ["iong"] = new[] { "iU", "N" },
+            ["ua"] = new[] { "ua" }, ["uo"] = new[] { "uo" },
+            ["uai"] = new[] { "ua", ":\\i" }, ["ui"] = new[] { "ue", ":\\i" }, ["uei"] = new[] { "ue", ":\\i" },
+            ["uan"] = new[] { "ua", ":n" }, ["un"] = new[] { "u@", ":n" }, ["uen"] = new[] { "u@", ":n" },
+            ["uang"] = new[] { "uA", "N" }, ["ueng"] = new[] { "u@", "N" },
+            ["ve"] = new[] { "yE" }, ["ue"] = new[] { "yE" },
+            ["van"] = new[] { "y{", ":n" }, ["vn"] = new[] { "y", ":n" },
         };
 
         private static readonly Dictionary<string, string> ZhCommonHanziToPinyin = new(StringComparer.Ordinal) {
@@ -635,6 +793,13 @@ namespace OpenUtau.Core.SynthV {
             ["hya"] = new[] { "hy", "a" }, ["hyu"] = new[] { "hy", "u" }, ["hyo"] = new[] { "hy", "o" },
             ["mya"] = new[] { "my", "a" }, ["myu"] = new[] { "my", "u" }, ["myo"] = new[] { "my", "o" },
             ["rya"] = new[] { "ry", "a" }, ["ryu"] = new[] { "ry", "u" }, ["ryo"] = new[] { "ry", "o" },
+        };
+
+        private static readonly HashSet<string> EnValidArpabet = new(StringComparer.Ordinal) {
+            "aa", "ae", "ah", "ao", "aw", "ax", "ay", "b", "ch", "d", "dx", "dr", "dh",
+            "eh", "er", "ey", "f", "g", "hh", "ih", "iy", "jh", "k", "l", "m", "n",
+            "ng", "ow", "oy", "p", "q", "r", "s", "sh", "t", "tr", "th", "uh", "uw",
+            "v", "w", "y", "z", "zh",
         };
 
         private static readonly Dictionary<string, string[]> EnCommonWords = new(StringComparer.OrdinalIgnoreCase) {
