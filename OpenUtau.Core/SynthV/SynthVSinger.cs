@@ -340,10 +340,10 @@ namespace OpenUtau.Core.SynthV {
             }
             if (SynthVLayoutBridge.AreRequiredModelsAvailable(voiceDir, voice, out var missingRoles, out bool usesReplacementVocoder)) {
                 parts.Add(usesReplacementVocoder
-                    ? "Engine: OpenSV+ Neural (substitute vocoder; voice may sound different)"
+                    ? "Engine: OpenSV+ Neural unavailable. Install the matching original vocoder."
                     : "Engine: OpenSV+ Neural Ready");
             } else {
-                parts.Add($"Engine: Embedded Singing Fallback (missing model: {string.Join(", ", missingRoles)}). Install the matching shared model bundle for neural rendering.");
+                parts.Add($"Engine: OpenSV+ Neural unavailable (missing model: {string.Join(", ", missingRoles)}). Install the matching shared model bundle for neural rendering.");
             }
             return string.Join("\n", parts);
         }

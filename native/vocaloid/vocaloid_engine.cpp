@@ -498,8 +498,8 @@ const WavSample* find_wav_sample(const VoiceHandle& h, const RenderNote& note, c
     if (h.wav_samples.empty()) return nullptr;
     std::vector<std::string> keys;
     keys.push_back(to_lower(trim(note.lyric)));
-    for (const auto& p : phones) keys.push_back(to_lower(p));
-    if (!phones.empty()) keys.push_back(to_lower(phones.back()));
+    keys.push_back(to_lower(trim(note.phoneme)));
+    if (phones.size() == 1) keys.push_back(to_lower(phones.front()));
     for (const auto& k : keys) {
         if (k.empty()) continue;
         auto it = h.wav_samples.find(k);
@@ -870,7 +870,8 @@ float* render_impl(void* handle, const char* score_json, size_t* out_len) {
         if (const WavSample* wav = find_wav_sample(*h, note, phones)) {
             render_wav_note(*wav, note, score, mix, score.sample_rate);
         } else {
-            render_formant_note(*h, note, score, phones, mix, score.sample_rate);
+            set_error("Original bank audio is unavailable for one or more phonemes");
+            return nullptr;
         }
     }
 
@@ -904,7 +905,7 @@ char* speakers_impl(void* handle) {
     }
     auto* h = static_cast<VoiceHandle*>(handle);
     std::string engine = VOCALOID_FAMILY == 6 ? "Vocaloid6" : "Vocaloid4";
-    std::string mode = h->has_open_wav ? "open_wav" : "clean_formant";
+    std::string mode = h->has_open_wav ? "open_wav" : "unavailable";
     std::string escaped;
     for (char c : h->name) {
         if (c == '"' || c == '\\') escaped.push_back('\\');

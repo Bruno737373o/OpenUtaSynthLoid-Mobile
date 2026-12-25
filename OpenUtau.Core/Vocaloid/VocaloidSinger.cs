@@ -116,8 +116,8 @@ namespace OpenUtau.Core.Vocaloid {
                 lines.Add($"Speakers: {string.Join(", ", BankInfo.Speakers)}");
             }
             lines.Add(BankInfo.HasOpenWavs
-                ? "Synthesis: Open WAV samples with formant fallback"
-                : "Synthesis: Formant preview (voice model inference unavailable)");
+                ? "Synthesis: Original open WAV samples only"
+                : "Synthesis: Voice model inference unavailable");
             if (BankInfo.HasOpenOnnx) {
                 lines.Add("Assets: ONNX models detected");
             }

@@ -132,20 +132,9 @@ namespace OpenUtau.Core.SynthV {
             return result;
         }
 
-        private static readonly HashSet<string> NotifiedFallbackSingers = new(StringComparer.OrdinalIgnoreCase);
-
-        private RenderResult FallbackFormantRender(RenderPhrase phrase, SynthVSinger singer, string reason) {
-            bool firstTime;
-            lock (NotifiedFallbackSingers) {
-                firstTime = NotifiedFallbackSingers.Add(singer.Id);
-            }
-            if (firstTime) {
-                Log.Warning("SynthVRenderer: using embedded singing fallback for {Name} ({Reason})", singer.Name, reason);
-            }
-            var result = Layout(phrase);
-            result.samples = EmbeddedFormantSynth.SynthesizePhrase(phrase, singer, OutputSampleRate);
-            Renderers.ApplyDynamics(phrase, result);
-            return result;
+        private RenderResult UnavailableRender(RenderPhrase phrase, SynthVSinger singer, string reason) {
+            Log.Warning("SynthVRenderer: bank {Name} cannot render with its original models ({Reason})", singer.Name, reason);
+            return EmptyRender(phrase);
         }
 
         public async Task<RenderResult> Render(
@@ -174,9 +163,14 @@ namespace OpenUtau.Core.SynthV {
                 cancellation.Token.ThrowIfCancellationRequested();
                 lock (singer.HandleLock) {
                     cancellation.Token.ThrowIfCancellationRequested();
+                    if (ReferenceEquals(backend, PInvokeSynthVBackend.Instance)
+                        && (!SynthVLayoutBridge.AreRequiredModelsAvailable(singer.VoiceDir, singer.Voice, out var missing, out bool replacement)
+                            || replacement)) {
+                        return UnavailableRender(phrase, singer, replacement ? "matching vocoder missing" : string.Join(", ", missing));
+                    }
                     IntPtr handle = GetOrCreateHandle(singer);
                     return handle == IntPtr.Zero
-                        ? FallbackFormantRender(phrase, singer, "missing shared .dnni models or native handle unavailable")
+                        ? UnavailableRender(phrase, singer, "missing shared .dnni models or native handle unavailable")
                         : DoRender(phrase, singer, handle, cancellation);
                 }
             }, cancellation.Token);
@@ -268,12 +262,12 @@ namespace OpenUtau.Core.SynthV {
             string durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage);
             SynthVNativeResponse? durationResp = ExecuteSafely(handle, "duration", durationJson);
             if (durationResp == null) {
-                return FallbackFormantRender(phrase, singer, "duration execute returned null");
+                return UnavailableRender(phrase, singer, "duration execute returned null");
             }
 
             var phones = ParseDurationResponse(durationResp.Json);
             if (phones == null || phones.Count == 0) {
-                return FallbackFormantRender(phrase, singer, "duration response had no phones");
+                return UnavailableRender(phrase, singer, "duration response had no phones");
             }
 
             cancellation.Token.ThrowIfCancellationRequested();
@@ -286,14 +280,14 @@ namespace OpenUtau.Core.SynthV {
 
             SynthVNativeResponse? audioResp = ExecuteSafely(handle, "render", renderJson);
             if (audioResp == null) {
-                return FallbackFormantRender(phrase, singer, "render execute returned null");
+                return UnavailableRender(phrase, singer, "render execute returned null");
             }
             if (!string.IsNullOrEmpty(audioResp.Json) && audioResp.Json.Contains("\"error\"")) {
                 Log.Warning("SynthVRenderer: render error: {Json}", audioResp.Json);
-                return FallbackFormantRender(phrase, singer, "native render returned error");
+                return UnavailableRender(phrase, singer, "native render returned error");
             }
             if (audioResp.Samples == null || audioResp.Samples.Length == 0) {
-                return FallbackFormantRender(phrase, singer, "native render returned no samples");
+                return UnavailableRender(phrase, singer, "native render returned no samples");
             }
 
             float[] samples = audioResp.Samples;

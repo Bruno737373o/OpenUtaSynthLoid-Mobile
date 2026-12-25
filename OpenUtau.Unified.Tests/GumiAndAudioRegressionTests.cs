@@ -34,7 +34,7 @@ public sealed class GumiAndAudioRegressionTests {
     }
 
     [Fact]
-    public async Task RealGumiAiSfpk_PreservesEmbeddingsAndProducesAudibleFallbackAudio() {
+    public async Task RealGumiAiSfpk_PreservesEmbeddingsAndReturnsSilenceWithoutModels() {
         string realSfpk = RealGumiPackagePath;
         if (!File.Exists(realSfpk)) {
             return; // Optional host fixture; runs on dev/CI machine when present.
@@ -70,16 +70,14 @@ public sealed class GumiAndAudioRegressionTests {
             Assert.True(singer.AvatarData.Length > 1000);
             Assert.NotNull(singer.Portrait);
 
-            // Render a phrase when external .dnni models are absent -> EmbeddedFormantSynth MUST produce audible non-zero audio!
+            // 原始模型缺失时不得用其他声音代替。
             var renderer = new SynthVRenderer(new MissingModelsBackend());
             var phrase = TestFixtures.CreateRenderPhrase(singer, renderer, ("あ", 0, 480, 60), ("か", 480, 480, 64), ("さ", 960, 480, 67));
             var result = await renderer.Render(phrase, new Progress(1), 0, new CancellationTokenSource());
 
             Assert.NotNull(result.samples);
             Assert.True(result.samples.Length > 40000);
-            double rms = Math.Sqrt(result.samples.Select(s => (double)s * s).Average());
-            Assert.True(rms > 0.01, $"Expected audible RMS > 0.01 for GUMI AI fallback, got {rms:F6}");
-            Assert.All(result.samples, s => Assert.True(float.IsFinite(s)));
+            Assert.All(result.samples, s => Assert.Equal(0f, s));
         } finally {
             TestFixtures.SafeDelete(tempRoot);
         }
@@ -228,8 +226,8 @@ public sealed class GumiAndAudioRegressionTests {
                 var renderer = new SynthVRenderer(new MissingModelsBackend());
                 var phrase = TestFixtures.CreateRenderPhrase(singer, renderer, ("a", 0, 480, 60), ("i", 480, 480, 64));
                 var result = await renderer.Render(phrase, new Progress(1), 0, new CancellationTokenSource());
-                double rms = Math.Sqrt(result.samples.Select(s => (double)s * s).Average());
-                Assert.True(rms > 0.02, $"Expected RMS > 0.02 for {installerId}, got {rms:F6}");
+                Assert.NotEmpty(result.samples);
+                Assert.All(result.samples, s => Assert.Equal(0f, s));
             }
         } finally {
             TestFixtures.SafeDelete(tempRoot);
@@ -237,7 +235,7 @@ public sealed class GumiAndAudioRegressionTests {
     }
 
     [Fact]
-    public async Task RawUnzippedGumiFolder_SelfHealsOnSingerScanAndRendersAudibleAudio() {
+    public async Task RawUnzippedGumiFolder_SelfHealsOnSingerScanAndReturnsSilenceWithoutModels() {
         string realSfpk = RealGumiPackagePath;
         if (!File.Exists(realSfpk)) return;
 
@@ -260,8 +258,8 @@ public sealed class GumiAndAudioRegressionTests {
             var renderer = new SynthVRenderer(new MissingModelsBackend());
             var phrase = TestFixtures.CreateRenderPhrase(singer, renderer, ("あ", 0, 480, 62), ("い", 480, 480, 65));
             var result = await renderer.Render(phrase, new Progress(1), 0, new CancellationTokenSource());
-            double rms = Math.Sqrt(result.samples.Select(s => (double)s * s).Average());
-            Assert.True(rms > 0.02, $"Expected RMS > 0.02 for raw unpacked GUMI folder, got {rms:F6}");
+            Assert.NotEmpty(result.samples);
+            Assert.All(result.samples, s => Assert.Equal(0f, s));
         } finally {
             TestFixtures.SafeDelete(tempRoot);
         }
