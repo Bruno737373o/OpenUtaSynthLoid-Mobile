@@ -14,6 +14,7 @@ namespace OpenUtau.Core.Vocaloid {
         Vocaloid4,
         Vocaloid6,
         OpenWav,
+        Vocaloid7,
     }
 
     public sealed class VocaloidBankInfo {
@@ -32,19 +33,19 @@ namespace OpenUtau.Core.Vocaloid {
 
     public static class VocaloidBankReader {
         private static readonly HashSet<string> V4Extensions = new(StringComparer.OrdinalIgnoreCase) {
-            ".ddb", ".ddi", ".vvd", ".vdb",
+            ".ddb", ".ddi", ".vvd", ".vdb", ".v4db",
         };
 
         private static readonly HashSet<string> V6Extensions = new(StringComparer.OrdinalIgnoreCase) {
-            ".v6", ".v6db", ".vvoice", ".v6voice",
+            ".v5db", ".v6", ".v6db", ".vvoice", ".v6voice", ".vbank",
         };
 
         private static readonly string[] V4ManifestFiles = {
-            "v4voice.json", "vocaloid4.json", "voice.xml", "database.xml",
+            "v4voice.json", "vocaloid4.json", "voice.xml", "database.xml", "info.xml",
         };
 
         private static readonly string[] V6ManifestFiles = {
-            "v6voice.json", "vocaloid6.json", "ai_voice.json",
+            "v6voice.json", "vocaloid6.json", "ai_voice.json", "ai_config.json", "v6config.json",
         };
 
         private static readonly string[] GenericManifestFiles = {
@@ -112,6 +113,12 @@ namespace OpenUtau.Core.Vocaloid {
                 if (!Directory.Exists(dir)) return false;
 
                 var rootFiles = Directory.EnumerateFiles(dir).ToList();
+                string? v7Manifest = rootFiles.FirstOrDefault(path => Path.GetExtension(path).Equals(".vmanifest", StringComparison.OrdinalIgnoreCase));
+                if (v7Manifest != null) {
+                    string fullDirectory = Path.GetFullPath(dir);
+                    if (seen.Add(fullDirectory)) results.Add(ReadVocaloid7Metadata(fullDirectory, v7Manifest));
+                    return true;
+                }
                 var rootFileNames = new HashSet<string>(
                     rootFiles.Select(Path.GetFileName).Where(n => !string.IsNullOrEmpty(n))!,
                     StringComparer.OrdinalIgnoreCase);
@@ -178,6 +185,42 @@ namespace OpenUtau.Core.Vocaloid {
             }
         }
 
+        /// <summary>读取 VOCALOID7 声库名称及 VoiceType 清单，保留原始模型。</summary>
+        private static VocaloidBankInfo ReadVocaloid7Metadata(string directory, string manifestPath) {
+            string bankName = Path.GetFileName(directory);
+            var voiceTypes = new List<string>();
+            bool inVoiceType = false;
+            foreach (string raw in File.ReadLines(manifestPath, Encoding.UTF8)) {
+                string line = raw.Trim();
+                if (line.Equals("[[VoiceType]]", StringComparison.OrdinalIgnoreCase)) {
+                    inVoiceType = true;
+                    continue;
+                }
+                if (line.Equals("[[/VoiceType]]", StringComparison.OrdinalIgnoreCase)) {
+                    inVoiceType = false;
+                    continue;
+                }
+                int equals = line.IndexOf('=');
+                if (equals <= 0) continue;
+                string key = line[..equals].Trim();
+                string value = line[(equals + 1)..].Trim().Trim('"');
+                if (value.Length == 0) continue;
+                if (key.Equals("BankName", StringComparison.OrdinalIgnoreCase)) bankName = value;
+                if (inVoiceType && key.Equals("VoiceTypeName", StringComparison.OrdinalIgnoreCase)
+                    && !voiceTypes.Contains(value, StringComparer.OrdinalIgnoreCase)) voiceTypes.Add(value);
+            }
+            return new VocaloidBankInfo {
+                Name = bankName,
+                Directory = directory,
+                Family = VocaloidBankFamily.Vocaloid7,
+                Vendor = "Vocaloid 7",
+                Version = "7.0",
+                Language = "ja",
+                Speakers = voiceTypes,
+                LikelyProtected = true,
+            };
+        }
+
         private sealed class ParsedMeta {
             public string Name = string.Empty;
             public string Vendor = string.Empty;
@@ -191,7 +234,7 @@ namespace OpenUtau.Core.Vocaloid {
         private static ParsedMeta ReadMetadata(string dir, HashSet<string> rootFileNames) {
             var meta = new ParsedMeta();
 
-            foreach (var jsonName in new[] { "v6voice.json", "vocaloid6.json", "ai_voice.json", "v4voice.json", "vocaloid4.json", "vocaloid.json" }) {
+            foreach (var jsonName in new[] { "v6voice.json", "vocaloid6.json", "ai_voice.json", "ai_config.json", "v6config.json", "v4voice.json", "vocaloid4.json", "vocaloid.json" }) {
                 if (!rootFileNames.Contains(jsonName)) continue;
                 try {
                     var obj = JObject.Parse(File.ReadAllText(Path.Combine(dir, jsonName), Encoding.UTF8));
@@ -201,24 +244,31 @@ namespace OpenUtau.Core.Vocaloid {
                     meta.Language = NormalizeLanguage((string?)obj["language"] ?? (string?)obj["lang"]);
 
                     string engine = ((string?)obj["engine"] ?? (string?)obj["family"] ?? string.Empty).Trim().ToLowerInvariant();
-                    if (engine.Contains('6') || jsonName.Contains('6') || jsonName == "ai_voice.json") {
+                    if (engine.Contains('6') || jsonName.Contains('6') || jsonName.StartsWith("ai_", StringComparison.OrdinalIgnoreCase)) {
                         meta.Family = VocaloidBankFamily.Vocaloid6;
                     } else if (engine.Contains('4') || jsonName.Contains('4')) {
                         meta.Family = VocaloidBankFamily.Vocaloid4;
                     }
 
-                    if (obj["support_languages"] is JArray langs) {
-                        meta.SupportedLanguages = langs
+                    var langArray = obj["support_languages"] as JArray
+                        ?? obj["supported_languages"] as JArray
+                        ?? obj["languages"] as JArray;
+                    if (langArray != null) {
+                        meta.SupportedLanguages = langArray
                             .Select(x => NormalizeLanguage((string?)x))
                             .Where(x => !string.IsNullOrWhiteSpace(x))
                             .Distinct(StringComparer.OrdinalIgnoreCase)
                             .ToList();
                     }
-                    if (obj["speakers"] is JArray speakers) {
-                        meta.Speakers = speakers
-                            .Select(x => (string?)x)
+                    var speakersArray = obj["speakers"] as JArray
+                        ?? obj["vocal_modes"] as JArray
+                        ?? obj["styles"] as JArray;
+                    if (speakersArray != null) {
+                        meta.Speakers = speakersArray
+                            .Select(x => x.Type == JTokenType.Object ? (string?)x["name"] : (string?)x)
                             .Where(x => !string.IsNullOrWhiteSpace(x))
                             .Select(x => x!)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
                             .ToList();
                     }
                     return meta;
@@ -227,7 +277,7 @@ namespace OpenUtau.Core.Vocaloid {
                 }
             }
 
-            foreach (var xmlName in new[] { "voice.xml", "database.xml" }) {
+            foreach (var xmlName in new[] { "voice.xml", "database.xml", "info.xml" }) {
                 if (!rootFileNames.Contains(xmlName)) continue;
                 try {
                     var doc = XDocument.Load(Path.Combine(dir, xmlName));
@@ -254,9 +304,9 @@ namespace OpenUtau.Core.Vocaloid {
             return norm switch {
                 "jp" or "jpn" or "ja" or "japanese" => "ja",
                 "en" or "eng" or "english" => "en",
-                "zh" or "zh-cn" or "cmn" or "mandarin" or "chinese" => "zh",
-                "ko" or "kor" or "korean" => "ko",
-                "es" or "spa" or "spanish" => "es",
+                "zh" or "cn" or "zh-cn" or "cmn" or "mandarin" or "chinese" => "zh",
+                "ko" or "kr" or "kor" or "korean" => "ko",
+                "es" or "sp" or "spa" or "spanish" => "es",
                 "pt" or "pt-br" or "portuguese" => "pt",
                 _ => string.IsNullOrEmpty(norm) ? "ja" : norm,
             };

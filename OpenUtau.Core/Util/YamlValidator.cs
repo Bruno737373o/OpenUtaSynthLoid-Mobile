@@ -402,7 +402,7 @@ namespace OpenUtau.Core {
         }
 
         // Only scalars have a full range: YamlDotNet ends a mapping or sequence at its first token.
-        static bool Contains(YamlNode node, (int line, int column) at) =>
+        static bool Contains(YamlNode node, (long line, long column) at) =>
             (node.Start.Line, node.Start.Column).CompareTo(at) <= 0 && at.CompareTo((node.End.Line, node.End.Column)) < 0;
 
         // Checks every key, since sections can't be ruled out by their range; the files are small.

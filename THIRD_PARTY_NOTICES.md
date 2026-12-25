@@ -29,3 +29,15 @@ HifiSampler
 - Nature of changes: the original Python-based pipeline was adapted and rewritten for OpenUtauMobile2 in C#, integrated into the renderer architecture, and modified for the project's runtime, dependency, and rendering systems.
 
 The full license text used for this dependency is included in licenses/HifiSampler.Apache-2.0.txt.
+
+OpenUTAU++
+
+- Source: https://github.com/aish22811-art/OpenUTAU-Plus-Plus, commit `9321ae3da78aad361c40c51ae6cc420d023aa33b`.
+- License: MIT, Copyright (c) 2014 StAkira; see licenses/OpenUtau.MIT.txt.
+- Adapted behavior: explicit lyric phonemes, per-note language prefixes, contiguous extender handling, and VOCALOID7 manifest voice-type metadata.
+
+RynthVX
+
+- Source: https://github.com/ItsPoofy/rynthvx, version 1.3.0.
+- License: MIT, Copyright (c) 2026 rynthvx. See licenses/RynthVX.MIT.txt.
+- Adaptation: Android C ABI for shared duration model selection and DNNI v3 rendering with sample rate and timeline metadata.

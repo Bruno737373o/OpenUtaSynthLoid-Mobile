@@ -24,6 +24,7 @@ namespace OpenUtau.Classic {
             foreach (var path in PathManager.Inst.SingersPaths) {
                 var loader = new VoicebankLoader(path);
                 singers.AddRange(loader.SearchAll()
+                    .Where(v => v.SingerType != USingerType.SynthV && v.SingerType != USingerType.Vocaloid)
                     .Select(AdjustSingerType));
             }
             return singers;

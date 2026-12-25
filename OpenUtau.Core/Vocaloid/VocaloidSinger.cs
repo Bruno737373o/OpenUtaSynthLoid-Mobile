@@ -7,7 +7,7 @@ using OpenUtau.Core.SynthV;
 using OpenUtau.Core.Ustx;
 
 namespace OpenUtau.Core.Vocaloid {
-    public sealed class VocaloidSinger : USinger {
+    public sealed class VocaloidSinger : USinger, IDisposable {
         private static readonly List<USubbank> EmptySubbanks = new();
         private readonly List<string> errors = new();
         private byte[]? avatarData;
@@ -85,6 +85,10 @@ namespace OpenUtau.Core.Vocaloid {
                 : File.ReadAllBytes(portraitPath);
         }
 
+        public void Dispose() {
+            FreeMemory();
+        }
+
         public override void FreeMemory() {
             lock (HandleLock) {
                 if (NativeHandle != IntPtr.Zero) {
@@ -96,7 +100,11 @@ namespace OpenUtau.Core.Vocaloid {
         }
 
         private string BuildOtherInfo() {
-            string engineLabel = BankInfo.Family == VocaloidBankFamily.Vocaloid6 ? "VOCALOID6 (AI/ONNX)" : "VOCALOID4 (Concatenative)";
+            if (BankInfo.Family == VocaloidBankFamily.Vocaloid7) {
+                return "Engine: VOCALOID7\nVoice types: " + string.Join(", ", BankInfo.Speakers)
+                    + "\nSynthesis: Voicebank metadata imported; compatible Android inference engine unavailable.";
+            }
+            string engineLabel = BankInfo.Family == VocaloidBankFamily.Vocaloid6 ? "VOCALOID6" : "VOCALOID4";
             var lines = new List<string> {
                 $"Engine: {engineLabel}",
                 $"Language: {BankInfo.Language}",
@@ -107,9 +115,15 @@ namespace OpenUtau.Core.Vocaloid {
             if (BankInfo.Speakers.Count > 0) {
                 lines.Add($"Speakers: {string.Join(", ", BankInfo.Speakers)}");
             }
-            lines.Add(BankInfo.LikelyProtected
-                ? "Assets: Proprietary container detected (requires open WAV/ONNX models for clean-room mobile synthesis)"
-                : (BankInfo.HasOpenOnnx ? "Assets: Open ONNX/WAV ready" : "Assets: Open WAV ready"));
+            lines.Add(BankInfo.HasOpenWavs
+                ? "Synthesis: Open WAV samples with formant fallback"
+                : "Synthesis: Formant preview (voice model inference unavailable)");
+            if (BankInfo.HasOpenOnnx) {
+                lines.Add("Assets: ONNX models detected");
+            }
+            if (BankInfo.LikelyProtected) {
+                lines.Add("Assets: Proprietary container detected");
+            }
             return string.Join("\n", lines);
         }
 
@@ -119,6 +133,12 @@ namespace OpenUtau.Core.Vocaloid {
                 foreach (string path in Directory.EnumerateFiles(BankInfo.Directory)) {
                     string name = Path.GetFileName(path);
                     if (!string.IsNullOrEmpty(name)) files[name] = path;
+                }
+                foreach (string subDir in Directory.EnumerateDirectories(BankInfo.Directory)) {
+                    foreach (string path in Directory.EnumerateFiles(subDir)) {
+                        string name = Path.GetFileName(path);
+                        if (!string.IsNullOrEmpty(name) && !files.ContainsKey(name)) files[name] = path;
+                    }
                 }
             } catch {
                 return;

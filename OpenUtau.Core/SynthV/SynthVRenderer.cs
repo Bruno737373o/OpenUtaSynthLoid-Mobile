@@ -88,8 +88,34 @@ namespace OpenUtau.Core.SynthV {
         public bool SupportsRenderPitch => true;
         public override string ToString() => Renderers.SYNTHV;
 
-        public bool SupportsExpression(UExpressionDescriptor descriptor) =>
-            descriptor != null && SupportedExpressions.Contains(descriptor.abbr);
+        public bool SupportsExpression(UExpressionDescriptor descriptor) {
+            if (descriptor == null) return false;
+            if (SupportedExpressions.Contains(descriptor.abbr)) return true;
+            return IsVocalModeAbbr(descriptor.abbr);
+        }
+
+        public static bool IsVocalModeAbbr(string? abbr) =>
+            !string.IsNullOrEmpty(abbr)
+            && abbr.Length == 4
+            && abbr.StartsWith("vm", StringComparison.OrdinalIgnoreCase)
+            && char.IsDigit(abbr[2])
+            && char.IsDigit(abbr[3]);
+
+        public static IReadOnlyList<(string Abbr, string Name)> GetVocalModes(USinger? singer) {
+            if (singer is not SynthVSinger sv || sv.Voice?.Styles == null || sv.Voice.Styles.Count == 0) {
+                return Array.Empty<(string, string)>();
+            }
+            var result = new List<(string, string)>();
+            int index = 1;
+            foreach (var style in sv.Voice.Styles) {
+                if (string.IsNullOrWhiteSpace(style.Name) || style.Name.StartsWith('(')) continue;
+                if (result.Any(x => string.Equals(x.Item2, style.Name, StringComparison.OrdinalIgnoreCase))) continue;
+                result.Add(($"vm{index:D2}", style.Name));
+                index++;
+                if (index > 32) break;
+            }
+            return result;
+        }
 
         public RenderResult Layout(RenderPhrase phrase) {
             return new RenderResult {
@@ -140,18 +166,38 @@ namespace OpenUtau.Core.SynthV {
                 return EmptyRender(phrase);
             }
 
-            IntPtr handle = GetOrCreateHandle(singer);
-            if (handle == IntPtr.Zero) {
-                return await Task.Run(() => {
-                    cancellation.Token.ThrowIfCancellationRequested();
-                    return FallbackFormantRender(phrase, singer, "missing shared .dnni models or native handle unavailable");
-                }, cancellation.Token);
+            if (singer.BankFormat == SynthVBankFormat.SynthV2ResourceArchive) {
+                return await Task.Run(() => RenderRynthV(phrase, singer, cancellation), cancellation.Token);
             }
 
             return await Task.Run(() => {
                 cancellation.Token.ThrowIfCancellationRequested();
-                return DoRender(phrase, singer, handle, cancellation);
+                lock (singer.HandleLock) {
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    IntPtr handle = GetOrCreateHandle(singer);
+                    return handle == IntPtr.Zero
+                        ? FallbackFormantRender(phrase, singer, "missing shared .dnni models or native handle unavailable")
+                        : DoRender(phrase, singer, handle, cancellation);
+                }
             }, cancellation.Token);
+        }
+
+        private RenderResult RenderRynthV(RenderPhrase phrase, SynthVSinger singer, CancellationTokenSource cancellation) {
+            cancellation.Token.ThrowIfCancellationRequested();
+            var result = EmptyRender(phrase);
+            if (!RynthVNative.TryRender(phrase, singer, out var samples, out uint rate, out double startSeconds, out string error)) {
+                Log.Warning("SynthVRenderer: RynthVX rendering failed for {Id}: {Error}", singer.Id, error);
+                return result;
+            }
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (rate != OutputSampleRate) samples = Resample(samples, checked((int)rate), OutputSampleRate);
+            int offset = (int)Math.Round(startSeconds * OutputSampleRate);
+            int source = Math.Max(0, -offset);
+            int destination = Math.Max(0, offset);
+            int count = Math.Min(samples.Length - source, result.samples.Length - destination);
+            if (count > 0) Array.Copy(samples, source, result.samples, destination, count);
+            Renderers.ApplyDynamics(phrase, result);
+            return result;
         }
 
         public RenderPitchResult LoadRenderedPitch(RenderPhrase phrase) {
@@ -159,17 +205,17 @@ namespace OpenUtau.Core.SynthV {
                 return EmptyPitch();
             }
             singer.EnsureLoaded();
-            if (!singer.Loaded || singer.Voice == null) {
+            if (!singer.Loaded || singer.Voice == null || singer.BankFormat == SynthVBankFormat.SynthV2ResourceArchive) {
                 return EmptyPitch();
             }
-            IntPtr handle = GetOrCreateHandle(singer);
-            if (handle == IntPtr.Zero) {
-                return EmptyPitch();
-            }
-
             try {
                 string durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage);
-                var pitchResp = backend.Execute(handle, "pitch", durationJson);
+                SynthVNativeResponse? pitchResp;
+                lock (singer.HandleLock) {
+                    IntPtr handle = GetOrCreateHandle(singer);
+                    if (handle == IntPtr.Zero) return EmptyPitch();
+                    pitchResp = backend.Execute(handle, "pitch", durationJson);
+                }
                 if (pitchResp == null || string.IsNullOrWhiteSpace(pitchResp.Json)) {
                     return EmptyPitch();
                 }
@@ -195,14 +241,19 @@ namespace OpenUtau.Core.SynthV {
             }
         }
 
-        public UExpressionDescriptor[] GetSuggestedExpressions(USinger singer, URenderSettings renderSettings) =>
-            new[] {
+        public UExpressionDescriptor[] GetSuggestedExpressions(USinger singer, URenderSettings renderSettings) {
+            var list = new List<UExpressionDescriptor> {
                 new UExpressionDescriptor("breathiness", Format.Ustx.BREC, -100, 100, 0) { type = UExpressionType.Curve },
                 new UExpressionDescriptor("gender", Format.Ustx.GENC, -100, 100, 0) { type = UExpressionType.Curve },
                 new UExpressionDescriptor("tension", Format.Ustx.TENC, -100, 100, 0) { type = UExpressionType.Curve },
                 new UExpressionDescriptor("voicing", Format.Ustx.VOIC, 0, 100, 100) { type = UExpressionType.Curve },
                 new UExpressionDescriptor("tone shift", Format.Ustx.SHFC, -400, 400, 0) { type = UExpressionType.Curve },
             };
+            foreach (var (abbr, modeName) in GetVocalModes(singer)) {
+                list.Add(new UExpressionDescriptor($"vocal mode {modeName}", abbr, 0, 150, 0) { type = UExpressionType.Curve });
+            }
+            return list.ToArray();
+        }
 
         // ── render pipeline ───────────────────────────────────────────────────
 
@@ -215,10 +266,7 @@ namespace OpenUtau.Core.SynthV {
 
             // Step 1: duration prediction
             string durationJson = BuildDurationRequest(phrase, singer.DefaultLanguage);
-            SynthVNativeResponse? durationResp;
-            lock (singer.HandleLock) {
-                durationResp = ExecuteSafely(handle, "duration", durationJson);
-            }
+            SynthVNativeResponse? durationResp = ExecuteSafely(handle, "duration", durationJson);
             if (durationResp == null) {
                 return FallbackFormantRender(phrase, singer, "duration execute returned null");
             }
@@ -233,13 +281,10 @@ namespace OpenUtau.Core.SynthV {
             // Step 2: acoustic + neural vocoder synthesis
             int totalFrames = phones.Sum(p => p.Frames);
             float[] pitchMidi = ResamplePitchToFrames(phrase, totalFrames);
-            JObject controls = BuildControls(phrase, totalFrames);
+            JObject controls = BuildControls(phrase, singer, totalFrames);
             string renderJson = BuildRenderRequest(phones, pitchMidi, controls);
 
-            SynthVNativeResponse? audioResp;
-            lock (singer.HandleLock) {
-                audioResp = ExecuteSafely(handle, "render", renderJson);
-            }
+            SynthVNativeResponse? audioResp = ExecuteSafely(handle, "render", renderJson);
             if (audioResp == null) {
                 return FallbackFormantRender(phrase, singer, "render execute returned null");
             }
@@ -343,13 +388,14 @@ namespace OpenUtau.Core.SynthV {
             }.ToString(Formatting.None);
         }
 
-        private static JObject BuildControls(RenderPhrase phrase, int totalFrames) {
+        private static JObject BuildControls(RenderPhrase phrase, SynthVSinger singer, int totalFrames) {
             var controls = new JObject();
             if (totalFrames <= 0) return controls;
 
             // OpenSVApi expects optional parameter curves matching totalFrames:
-            //   breathiness [-1, 1], gender [-1, 1], tension [-1, 1], voicing [0, 1], toneShift [-400, 400].
-            // OpenUtau stores BREC/GENC/TENC in [-100, 100] and VOIC in [0, 100].
+            //   breathiness [-1, 1], gender [-1, 1], tension [-1, 1], voicing [0, 1], toneShift [-400, 400],
+            //   and optional vocalModes: { "<ModeName>": [0..1.5] }.
+            // OpenUtau stores BREC/GENC/TENC in [-100, 100], VOIC in [0, 100], and vocal modes in [0, 150].
             if (phrase.breathiness != null && phrase.breathiness.Length > 0 && phrase.breathiness.Any(v => Math.Abs(v) > 0.01f)) {
                 controls["breathiness"] = ResampleCurveToFrames(phrase, phrase.breathiness, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
             }
@@ -364,6 +410,20 @@ namespace OpenUtau.Core.SynthV {
             }
             if (phrase.toneShift != null && phrase.toneShift.Length > 0 && phrase.toneShift.Any(v => Math.Abs(v) > 0.01f)) {
                 controls["toneShift"] = ResampleCurveToFrames(phrase, phrase.toneShift, totalFrames, v => Math.Clamp(v, -400f, 400f));
+            }
+
+            if (phrase.curves != null && phrase.curves.Length > 0) {
+                var modeMap = GetVocalModes(singer).ToDictionary(x => x.Abbr, x => x.Name, StringComparer.OrdinalIgnoreCase);
+                JObject? vocalModesObj = null;
+                foreach (var (abbr, values) in phrase.curves) {
+                    if (values == null || values.Length == 0 || !modeMap.TryGetValue(abbr, out string? modeName)) continue;
+                    if (!values.Any(v => v > 0.5f)) continue;
+                    vocalModesObj ??= new JObject();
+                    vocalModesObj[modeName] = ResampleCurveToFrames(phrase, values, totalFrames, v => Math.Clamp(v / 100f, 0f, 1.5f));
+                }
+                if (vocalModesObj != null) {
+                    controls["vocalModes"] = vocalModesObj;
+                }
             }
 
             return controls;

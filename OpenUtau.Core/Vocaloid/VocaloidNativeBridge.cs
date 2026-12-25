@@ -88,6 +88,7 @@ namespace OpenUtau.Core.Vocaloid {
         private static extern void v6_free_string(IntPtr ptr);
 
         public bool IsAvailable(VocaloidBankFamily family) {
+            if (family == VocaloidBankFamily.Vocaloid7) return false;
             if (family == VocaloidBankFamily.Vocaloid6) {
                 if (v6Available.HasValue) return v6Available.Value;
                 try {

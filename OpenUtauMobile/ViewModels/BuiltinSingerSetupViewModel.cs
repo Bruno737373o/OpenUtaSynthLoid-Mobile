@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using OpenUtau.Classic;
 using OpenUtau.Core;
+using OpenUtau.Core.SynthV;
 using OpenUtauMobile.Helpers;
 using OpenUtauMobile.Services;
 using OpenUtauMobile.Services.Dialogs;
@@ -52,7 +53,13 @@ namespace OpenUtauMobile.ViewModels
         public string ArchiveFilePath { get; }
         public string FileName => Path.GetFileName(ArchiveFilePath);
         public string InstallerName => installer.DisplayName;
-        public bool IsArchive => installer.IsArchive;
+        private static bool IsDirectPackageExtension(string path) =>
+            Path.GetExtension(path).ToLowerInvariant() is
+                ".svpk" or ".svpk2" or ".sfpk" or ".dnni" or ".nofs" or
+                ".ddb" or ".ddi" or ".vvd" or ".vdb" or ".v4db" or ".v5db" or
+                ".v6" or ".v6db" or ".vvoice" or ".v6voice" or ".vbank" or ".vmanifest";
+
+        public bool IsArchive => installer.IsArchive && !IsDirectPackageExtension(ArchiveFilePath);
         public Encoding[] Encodings { get; } =
         [
             Encoding.GetEncoding("shift_jis"), Encoding.UTF8, Encoding.GetEncoding("gb2312"),
@@ -109,9 +116,13 @@ namespace OpenUtauMobile.ViewModels
         {
             this.installer = installer;
             ArchiveFilePath = sourcePath;
-            ArchiveEncoding = Encodings[0];
+            // SynthV / Vocaloid 归档默认使用 UTF-8，避免中文/韩文/葡萄牙语声库文件名乱码。
+            Encoding defaultEncoding = installer.Id is "builtin:synthv" or "builtin:vocaloid"
+                ? Encodings[1]
+                : Encodings[0];
+            ArchiveEncoding = defaultEncoding;
             TextEncodings = Encodings;
-            TextEncoding = Encodings[0];
+            TextEncoding = defaultEncoding;
             IObservable<bool> editable = this.WhenAnyValue(item => item.IsBusy, item => item.IsClosing,
                 item => item.IsFinished, item => item.IsPreviewLoading, item => item.HasPreviewError,
                 (busy, leaving, finished, loading, failed) => !busy && !leaving && !finished && !loading && (!IsArchive || !failed));
@@ -226,7 +237,7 @@ namespace OpenUtauMobile.ViewModels
         {
             if (!IsArchive)
             {
-                return new([], null, VogenPackage.ReadMetadata(ArchiveFilePath, token));
+                return new([], null, ReadSingleFileMetadata(token));
             }
             using FileStream input = File.OpenRead(ArchiveFilePath);
             using IArchive archive = ArchiveFactory.OpenArchive(input, new ReaderOptions
@@ -246,7 +257,7 @@ namespace OpenUtauMobile.ViewModels
                 {
                     items.Add(key);
                 }
-                else if (!entry.IsDirectory && (key.EndsWith("character.txt", StringComparison.OrdinalIgnoreCase) || key.EndsWith("oto.ini", StringComparison.OrdinalIgnoreCase)))
+                else if (!entry.IsDirectory && IsPreviewableTextEntry(key))
                 {
                     using Stream stream = entry.OpenEntryStream();
                     using StreamReader reader = new(stream, textEncoding);
@@ -262,6 +273,95 @@ namespace OpenUtauMobile.ViewModels
                 }
             }
             return new(items, suggestedEncoding);
+        }
+
+        private static bool IsPreviewableTextEntry(string key) =>
+            key.EndsWith("character.txt", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("oto.ini", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("voice.json", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("config.json", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("opensv-voice.json", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("vocaloid.json", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("v4voice.json", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("v6voice.json", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("voice.xml", StringComparison.OrdinalIgnoreCase);
+
+        private (string Name, string Version)? ReadSingleFileMetadata(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (installer.Id == "builtin:vogen")
+            {
+                return VogenPackage.ReadMetadata(ArchiveFilePath, token);
+            }
+
+            string fallbackName = Path.GetFileNameWithoutExtension(ArchiveFilePath);
+            string ext = Path.GetExtension(ArchiveFilePath).ToLowerInvariant();
+
+            if (installer.Id is "builtin:synthv" or "builtin:synthv-pkg")
+            {
+                if (ext == ".nofs")
+                {
+                    try
+                    {
+                        using var nofs = SynthVNofsContainer.Open(ArchiveFilePath);
+                        var meta = nofs.ReadMetadata();
+                        string name = meta.GetValueOrDefault(".name", fallbackName);
+                        string version = meta.GetValueOrDefault(".version", "NOFS");
+                        return (string.IsNullOrWhiteSpace(name) ? fallbackName : name, string.IsNullOrWhiteSpace(version) ? "NOFS" : version);
+                    }
+                    catch
+                    {
+                        return (fallbackName, "NOFS");
+                    }
+                }
+
+                if (ext is ".svpk" or ".svpk2" or ".sfpk")
+                {
+                    string formatLabel = ext switch
+                    {
+                        ".svpk" => "SynthV (.svpk)",
+                        ".svpk2" => "SynthV 2 (.svpk2)",
+                        _ => "SynthV Flat (.sfpk)",
+                    };
+                    try
+                    {
+                        using var zip = SynthVLayoutBridge.OpenPrefixedZip(ArchiveFilePath);
+                        var metaEntry = zip.Entries.FirstOrDefault(e =>
+                        {
+                            string n = Path.GetFileName(e.FullName.Replace('\\', '/'));
+                            return n.Equals("config.json", StringComparison.OrdinalIgnoreCase)
+                                || n.Equals("package-config", StringComparison.OrdinalIgnoreCase)
+                                || n.Equals("voice.json", StringComparison.OrdinalIgnoreCase);
+                        });
+                        if (metaEntry != null)
+                        {
+                            using var reader = new StreamReader(metaEntry.Open(), Encoding.UTF8);
+                            var obj = Newtonsoft.Json.Linq.JObject.Parse(reader.ReadToEnd());
+                            string name = (string?)obj["name"] ?? (string?)obj["productName"] ?? (string?)obj["voice_name"] ?? fallbackName;
+                            string version = (string?)obj["version"] ?? (string?)obj["versionString"] ?? formatLabel;
+                            return (string.IsNullOrWhiteSpace(name) ? fallbackName : name,
+                                string.IsNullOrWhiteSpace(version) ? formatLabel : $"{version} · {formatLabel}");
+                        }
+                    }
+                    catch
+                    {
+                        // 回退到文件名和格式标签。
+                    }
+                    return (fallbackName, formatLabel);
+                }
+
+                string genericLabel = ext == ".dnni" ? "SynthV Model (.dnni)" : "SynthV";
+                return (fallbackName, genericLabel);
+            }
+
+            if (installer.Id == "builtin:vocaloid-pkg")
+            {
+                if (ext == ".vmanifest") return (fallbackName, "Vocaloid 7 (metadata)");
+                bool isV6 = ext is ".v5db" or ".v6" or ".v6db" or ".vvoice" or ".v6voice" or ".vbank" or ".onnx";
+                return (fallbackName, isV6 ? "Vocaloid 6" : "Vocaloid 4");
+            }
+
+            return (fallbackName, ext.TrimStart('.').ToUpperInvariant());
         }
 
         /// <summary>使用归档中首个可识别的声库编码声明。</summary>

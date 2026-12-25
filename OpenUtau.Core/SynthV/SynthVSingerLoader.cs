@@ -86,7 +86,12 @@ namespace OpenUtau.Core.SynthV {
 
         private static SynthVSinger? TryLoad(string dir) {
             try {
-                return new SynthVSinger(dir);
+                var singer = new SynthVSinger(dir);
+                if (singer.Voice?.IsSharedModelUtility == true) {
+                    singer.Dispose();
+                    return null;
+                }
+                return singer;
             } catch (Exception e) {
                 Log.Error(e, "SynthVSingerLoader: failed to construct singer from {Dir}", dir);
                 return null;

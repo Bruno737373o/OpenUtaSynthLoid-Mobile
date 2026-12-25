@@ -44,6 +44,7 @@ namespace OpenUtau.Core {
                 .GroupBy(s => s.SingerType)
                 .ToDictionary(s => s.Key, s => s.LocalizedOrderBy(singer => singer.LocalizedName).ToList());
             foreach (var old in oldSingers) {
+                old.FreeMemory();
                 (old as IDisposable)?.Dispose();
             }
             stopWatch.Stop();

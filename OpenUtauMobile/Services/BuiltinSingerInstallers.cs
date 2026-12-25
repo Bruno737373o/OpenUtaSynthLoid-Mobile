@@ -26,10 +26,10 @@ namespace OpenUtauMobile.Services
             new("builtin:enunu", "ENUNU", "enunu", [".zip", ".rar", ".uar"]),
             new("builtin:vogen", "Vogen", null, [".vogeon"]),
             new("builtin:neutrino", "NEUTRINO", "neutrino", [".zip", ".rar", ".uar"]),
-            new("builtin:synthv", "SynthV / SynthV2 (.zip/.rar/.uar/.sfpk/.svpk)", "synthv", [".zip", ".rar", ".uar", ".sfpk", ".svpk"]),
-            new("builtin:synthv-pkg", "SynthV1 / Flat / SV2 (.svpk/.sfpk/.dnni/.nofs)", null, [".svpk", ".sfpk", ".dnni", ".nofs"]),
-            new("builtin:vocaloid", "Vocaloid 4 / 6 (.zip/.rar/.uar)", "vocaloid", [".zip", ".rar", ".uar"]),
-            new("builtin:vocaloid-pkg", "Vocaloid 4 / 6 (.ddb/.ddi/.vvd/.vdb/.v6/.vvoice)", null, [".ddb", ".ddi", ".vvd", ".vdb", ".v6", ".v6db", ".vvoice", ".v6voice", ".onnx"]),
+            new("builtin:synthv", "SynthV / SynthV2 (.zip/.rar/.uar/.sfpk/.svpk/.svpk2)", "synthv", [".zip", ".rar", ".uar", ".sfpk", ".svpk", ".svpk2"]),
+            new("builtin:synthv-pkg", "SynthV1 / Flat / SV2 (.svpk/.svpk2/.sfpk/.dnni/.nofs)", null, [".svpk", ".svpk2", ".sfpk", ".dnni", ".nofs"]),
+            new("builtin:vocaloid", "Vocaloid 4 / 6 / 7 (.zip/.rar/.uar)", "vocaloid", [".zip", ".rar", ".uar"]),
+            new("builtin:vocaloid-pkg", "Vocaloid 4 / 6 / 7 (.ddb/.vvoice/.vmanifest)", null, [".ddb", ".ddi", ".vvd", ".vdb", ".v4db", ".v5db", ".v6", ".v6db", ".vvoice", ".v6voice", ".vbank", ".onnx", ".vmanifest"]),
         ];
 
         /// <summary>沿用桌面解包规则，通过会话暂存与文件变更记录提供取消和回滚。</summary>
