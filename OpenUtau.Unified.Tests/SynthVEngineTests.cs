@@ -868,6 +868,9 @@ public sealed class SynthVEngineTests {
         Assert.Equal("vocoder", SynthVLayoutBridge.DetectDnniRole(MakeV2(0x9bc6670466293322UL)));
         Assert.Equal("duration", SynthVLayoutBridge.DetectDnniRole(MakeV2(0x135ee08897501166UL)));
         Assert.Equal("f0", SynthVLayoutBridge.DetectDnniRole(MakeV2(0x0bc3c8e11c368859UL)));
+        Assert.Null(SynthVLayoutBridge.DetectDnniRole(MakeV1("_unknown"), "f0.dnni"));
+        Assert.Null(SynthVLayoutBridge.DetectDnniRole(MakeV2(0x1122334455667788UL), "vocoder.dnni"));
+        Assert.Equal("f0", SynthVLayoutBridge.DetectDnniRole(MakeV1("_ddfg3b"), "vocoder.dnni"));
     }
 
     [Fact]

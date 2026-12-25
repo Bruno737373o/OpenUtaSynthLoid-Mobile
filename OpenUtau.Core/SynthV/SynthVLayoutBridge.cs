@@ -408,6 +408,8 @@ namespace OpenUtau.Core.SynthV {
                             return role;
                         }
                     }
+                    // 文件头中的未知架构不能仅凭文件名识别为歌声合成模型。
+                    return null;
                 }
             }
             if (!string.IsNullOrWhiteSpace(fileName)) {

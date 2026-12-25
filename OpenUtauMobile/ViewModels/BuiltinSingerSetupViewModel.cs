@@ -350,8 +350,20 @@ namespace OpenUtauMobile.ViewModels
                     return (fallbackName, formatLabel);
                 }
 
-                string genericLabel = ext == ".dnni" ? "SynthV Model (.dnni)" : "SynthV";
-                return (fallbackName, genericLabel);
+                if (ext == ".dnni")
+                {
+                    using var stream = File.OpenRead(ArchiveFilePath);
+                    byte[] header = new byte[20];
+                    int length = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+                    if (SynthVLayoutBridge.IsDnni(header.AsSpan(0, length)))
+                    {
+                        string? role = SynthVLayoutBridge.DetectDnniRole(header.AsSpan(0, length));
+                        return (fallbackName, role == null ? "DNNI · Unidentified model role" : $"DNNI · {role}");
+                    }
+                    return (fallbackName, "SynthV Model (.dnni)");
+                }
+
+                return (fallbackName, "SynthV");
             }
 
             if (installer.Id == "builtin:vocaloid-pkg")
