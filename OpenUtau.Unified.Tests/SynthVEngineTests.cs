@@ -14,6 +14,22 @@ using Xunit;
 namespace OpenUtau.Unified.Tests;
 
 public sealed class SynthVEngineTests {
+    private static byte[] MakeRoleDnni(string role) {
+        string root = role switch {
+            "duration" => "_pdwpv2",
+            "acoustic" => "_rldtg0",
+            "vocoder" => "_nhntv1",
+            "f0" => "_ddfg3b",
+            _ => throw new ArgumentException("Unknown model role", nameof(role)),
+        };
+        byte[] data = new byte[24];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(0, 4), 0x7fca00ffu);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(4, 4), 1u);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8, 4), 0x7fca41ffu);
+        System.Text.Encoding.ASCII.GetBytes(root).CopyTo(data, 12);
+        return data;
+    }
+
     [Fact]
     public void RefreshUtility_IsNotAPlayableVoice() {
         var manifest = new SynthVVoice { Name = "Refresh", Format = "sfpk" };
@@ -56,6 +72,16 @@ public sealed class SynthVEngineTests {
             foreach (string role in roles) {
                 File.WriteAllBytes(Path.Combine(temp, "models", role, "required_" + role + ".dnni"), new byte[32]);
             }
+            Assert.False(SynthVLayoutBridge.AreRequiredModelsAvailable(temp, manifest, out missing));
+            Assert.Equal(roles.OrderBy(x => x), missing.OrderBy(x => x));
+            foreach (string role in roles) {
+                File.WriteAllBytes(Path.Combine(temp, "models", role, "required_" + role + ".dnni"), MakeRoleDnni(role));
+            }
+            string f0Path = Path.Combine(temp, "models", "f0", "required_f0.dnni");
+            File.WriteAllBytes(f0Path, MakeRoleDnni("duration"));
+            Assert.False(SynthVLayoutBridge.AreRequiredModelsAvailable(temp, manifest, out missing));
+            Assert.Equal(new[] { "f0" }, missing);
+            File.WriteAllBytes(f0Path, MakeRoleDnni("f0"));
             Assert.True(SynthVLayoutBridge.AreRequiredModelsAvailable(temp, manifest, out missing));
             Assert.Empty(missing);
         } finally {
@@ -76,7 +102,7 @@ public sealed class SynthVEngineTests {
             var document = new JObject();
             foreach (string role in new[] { "duration", "acoustic", "vocoder", "f0" }) {
                 document[role] = "required_" + role;
-                File.WriteAllBytes(Path.Combine(matching, "required_" + role + ".dnni"), new byte[32]);
+                File.WriteAllBytes(Path.Combine(matching, "required_" + role + ".dnni"), MakeRoleDnni(role));
             }
             File.WriteAllText(Path.Combine(voiceDir, "opensv-voice.json"), document.ToString());
             Assert.Equal(matching, SynthVLayoutBridge.ResolveModelsDirectory(voiceDir));
@@ -96,7 +122,7 @@ public sealed class SynthVEngineTests {
             foreach (string role in new[] { "duration", "acoustic", "vocoder", "f0" }) {
                 string model = "required_" + role;
                 document[role] = model;
-                File.WriteAllBytes(Path.Combine(role == "vocoder" ? sibling : local, model + ".dnni"), new byte[32]);
+                File.WriteAllBytes(Path.Combine(role == "vocoder" ? sibling : local, model + ".dnni"), MakeRoleDnni(role));
             }
             File.WriteAllText(Path.Combine(voiceDir, "opensv-voice.json"), document.ToString());
             var manifest = new SynthVVoice { Format = "sfpk" };

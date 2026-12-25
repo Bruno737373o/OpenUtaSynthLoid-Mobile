@@ -339,11 +339,23 @@ namespace OpenUtau.Core.SynthV {
                 return string.Join("\n", parts);
             }
             if (SynthVLayoutBridge.AreRequiredModelsAvailable(voiceDir, voice, out var missingRoles, out bool usesReplacementVocoder)) {
+                string vocoderId = string.IsNullOrWhiteSpace(voice?.Vocoder) ? string.Empty : $" ({voice.Vocoder})";
                 parts.Add(usesReplacementVocoder
-                    ? "Engine: OpenSV+ Neural unavailable. Install the matching original vocoder."
+                    ? $"Engine: OpenSV+ Neural unavailable. Install the matching original vocoder{vocoderId}."
                     : "Engine: OpenSV+ Neural Ready");
             } else {
-                parts.Add($"Engine: OpenSV+ Neural unavailable (missing model: {string.Join(", ", missingRoles)}). Install the matching shared model bundle for neural rendering.");
+                if (usesReplacementVocoder && !missingRoles.Contains("vocoder")) missingRoles.Add("vocoder");
+                var missingModels = missingRoles.Select(role => {
+                    string? id = role switch {
+                        "duration" => voice?.Duration,
+                        "acoustic" => voice?.Acoustic,
+                        "vocoder" => voice?.Vocoder,
+                        "f0" => voice?.F0,
+                        _ => null,
+                    };
+                    return string.IsNullOrWhiteSpace(id) ? role : $"{role} ({id})";
+                });
+                parts.Add($"Engine: OpenSV+ Neural unavailable (missing model: {string.Join(", ", missingModels)}). Install the matching shared model bundle for neural rendering.");
             }
             return string.Join("\n", parts);
         }

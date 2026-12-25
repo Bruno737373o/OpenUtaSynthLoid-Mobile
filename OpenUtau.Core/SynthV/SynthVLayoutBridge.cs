@@ -598,7 +598,7 @@ namespace OpenUtau.Core.SynthV {
                     missingRoles.Add(role);
                     continue;
                 }
-                bool found = searchDirs.Any(dir => FindNativeModel(dir, id) != null);
+                bool found = searchDirs.Any(dir => HasMatchingNativeModel(dir, id, role));
                 // Universal nhv vocoder fallback matches VoiceDatabase::locateModel: any valid installed vocoder DNNI suffices.
                 if (!found && role == "vocoder") {
                     found = searchDirs.Any(dir => HasValidVocoderDnni(Path.Combine(dir, "vocoder"))
@@ -733,17 +733,18 @@ namespace OpenUtau.Core.SynthV {
             if (File.Exists(openSvDoc)) {
                 try {
                     var doc = JObject.Parse(File.ReadAllText(openSvDoc, Encoding.UTF8));
-                    string[] modelIds = [.. Roles.Select(role => (string?)doc[role])
-                        .OfType<string>().Where(id => !string.IsNullOrWhiteSpace(id))];
-                    if (modelIds.Length > 0) {
+                    (string Role, string? Id)[] requiredModels = [.. Roles.Select(role => (Role: role, Id: (string?)doc[role]))
+                        .Where(model => !string.IsNullOrWhiteSpace(model.Id))];
+                    if (requiredModels.Length > 0) {
                         // 原生引擎还会搜索声库的祖先目录；优先补齐这些目录缺失的指定模型。
                         var ancestorDirs = GetNativeAncestorModelDirectories(voiceDir).Where(Directory.Exists).ToList();
-                        string[] missingIds = [.. modelIds.Where(id => !ancestorDirs.Any(dir => FindNativeModel(dir, id) != null))];
+                        (string Role, string? Id)[] missingModels = [.. requiredModels.Where(model => !ancestorDirs.Any(dir =>
+                            HasMatchingNativeModel(dir, model.Id!, model.Role)))];
                         var exactRoot = sharedCandidates.Prepend(localModels)
                             .Where(Directory.Exists)
                             .Select(dir => (Directory: dir,
-                                AddedMatches: missingIds.Count(id => FindNativeModel(dir, id) != null),
-                                Matches: modelIds.Count(id => FindNativeModel(dir, id) != null)))
+                                AddedMatches: missingModels.Count(model => HasMatchingNativeModel(dir, model.Id!, model.Role)),
+                                Matches: requiredModels.Count(model => HasMatchingNativeModel(dir, model.Id!, model.Role))))
                             .OrderByDescending(candidate => candidate.AddedMatches)
                             .ThenByDescending(candidate => candidate.Matches)
                             .FirstOrDefault();
@@ -790,6 +791,18 @@ namespace OpenUtau.Core.SynthV {
             return null;
         }
 
+        /// <summary>验证指定模型的实际架构，避免将同名的编辑器辅助模型用于歌声合成。</summary>
+        private static bool HasMatchingNativeModel(string root, string id, string role) {
+            string? path = FindNativeModel(root, id);
+            if (path == null) return false;
+            try {
+                byte[] header = ReadHead(path, 20);
+                return IsDnni(header) && DetectDnniRole(header) == role;
+            } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
+                return false;
+            }
+        }
+
         private static List<string> GetSharedModelCandidateDirs(string voiceDir) {
             var candidates = new List<string>();
             string? parent = Directory.GetParent(voiceDir)?.FullName;
@@ -832,7 +845,7 @@ namespace OpenUtau.Core.SynthV {
             try {
                 foreach (string f in Directory.EnumerateFiles(dir, "*.dnni", SearchOption.TopDirectoryOnly)) {
                     byte[] head = ReadHead(f, 24);
-                    if (IsDnni(head) && DetectDnniRole(head, f) == "vocoder") return true;
+                    if (IsDnni(head) && DetectDnniRole(head) == "vocoder") return true;
                 }
             } catch { /* ignore */ }
             return false;

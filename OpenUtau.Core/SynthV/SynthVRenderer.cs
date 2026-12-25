@@ -163,11 +163,6 @@ namespace OpenUtau.Core.SynthV {
                 cancellation.Token.ThrowIfCancellationRequested();
                 lock (singer.HandleLock) {
                     cancellation.Token.ThrowIfCancellationRequested();
-                    if (ReferenceEquals(backend, PInvokeSynthVBackend.Instance)
-                        && (!SynthVLayoutBridge.AreRequiredModelsAvailable(singer.VoiceDir, singer.Voice, out var missing, out bool replacement)
-                            || replacement)) {
-                        return UnavailableRender(phrase, singer, replacement ? "matching vocoder missing" : string.Join(", ", missing));
-                    }
                     IntPtr handle = GetOrCreateHandle(singer);
                     return handle == IntPtr.Zero
                         ? UnavailableRender(phrase, singer, "missing shared .dnni models or native handle unavailable")
@@ -511,6 +506,15 @@ namespace OpenUtau.Core.SynthV {
 
         private IntPtr GetOrCreateHandle(SynthVSinger singer) {
             lock (singer.HandleLock) {
+                // 音高预览和正式渲染共用声库句柄；缺少原始模型时不得缓存替代声库。
+                if (ReferenceEquals(backend, PInvokeSynthVBackend.Instance)
+                    && (!SynthVLayoutBridge.AreRequiredModelsAvailable(singer.VoiceDir, singer.Voice, out var missing, out bool replacement)
+                        || replacement)) {
+                    if (singer.NativeHandle != IntPtr.Zero) singer.FreeMemory();
+                    Log.Warning("SynthVRenderer: original models unavailable for {Id}: {Reason}", singer.Id,
+                        replacement ? "matching vocoder missing" : string.Join(", ", missing));
+                    return IntPtr.Zero;
+                }
                 if (singer.NativeHandle != IntPtr.Zero && ReferenceEquals(singer.NativeBackend, backend)) {
                     return singer.NativeHandle;
                 }

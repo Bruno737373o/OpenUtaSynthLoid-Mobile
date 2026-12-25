@@ -14,7 +14,7 @@ A síntese neural de SynthV depende dos modelos originais que correspondem ao id
 
 Os bancos de voz e modelos de duração são importados localmente pelo usuário. Para instalar os modelos DNNI v3 compartilhados, selecione o instalador SynthV/SynthV2 e o ZIP que contém os arquivos `.dnni`.
 
-O instalador DNNI identifica a função do modelo pelo cabeçalho quando a arquitetura é conhecida. Modelos de arquitetura não identificada podem ser armazenados localmente, mas sozinhos não comprovam que a síntese neural de um banco está disponível. Os arquivos auxiliares do editor precisam corresponder aos identificadores e arquiteturas exigidos pelo motor de canto.
+O instalador DNNI identifica a função do modelo pelo cabeçalho quando a arquitetura é conhecida. A verificação de disponibilidade exige que o identificador e a função de cada modelo coincidam com o documento do banco. As informações do cantor exibem os identificadores dos modelos faltantes. Modelos auxiliares de arquitetura não identificada podem ser armazenados localmente e não são considerados disponíveis para síntese neural.
 
 Para importar um banco Vocaloid 4 composto por `.ddb` e `.ddi`, mantenha os dois arquivos juntos com o mesmo nome-base. O instalador copia automaticamente o par quando ambos estão disponíveis no diretório do arquivo selecionado. Também é possível importar um ZIP que contenha os dois arquivos.
 
