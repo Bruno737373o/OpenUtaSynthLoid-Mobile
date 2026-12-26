@@ -240,18 +240,20 @@ public sealed class UnifiedMobileIntegrationTests {
 
         string libV4 = Path.Combine(appRoot, "OpenUtauMobile.Android", "libs", "arm64-v8a", "libvocaloid4.so");
         string libV6 = Path.Combine(appRoot, "OpenUtauMobile.Android", "libs", "arm64-v8a", "libvocaloid6.so");
+        string libV7 = Path.Combine(appRoot, "OpenUtauMobile.Android", "libs", "arm64-v8a", "libvocaloid7.so");
         string openSvCmake = Path.Combine(appRoot, "vendor", "opensv-plus", "CMakeLists.txt");
         string openSvWrapper = Path.Combine(appRoot, "native", "opensv", "CMakeLists.txt");
         string openSvPatch = Path.Combine(appRoot, "native", "opensv", "android-compat.patch");
 
         Assert.True(File.Exists(libV4), $"Missing {libV4}");
         Assert.True(File.Exists(libV6), $"Missing {libV6}");
+        Assert.True(File.Exists(libV7), $"Missing {libV7}");
         Assert.True(File.Exists(openSvCmake) || File.Exists(openSvPatch), "Missing OpenSV+ source or its pinned compatibility patch");
         Assert.True(File.Exists(openSvWrapper), $"Missing {openSvWrapper}");
 
         foreach (var (abi, elfMachine) in new[] { ("arm64-v8a", 183), ("x86_64", 62) }) {
             string directory = Path.Combine(appRoot, "OpenUtauMobile.Android", "libs", abi);
-            foreach (string library in new[] { "libopensv_native.so", "libvocaloid4.so", "libvocaloid6.so", "librynthvx.so" }) {
+            foreach (string library in new[] { "libopensv_native.so", "libvocaloid4.so", "libvocaloid6.so", "libvocaloid7.so", "librynthvx.so" }) {
                 using var file = File.OpenRead(Path.Combine(directory, library));
                 byte[] header = new byte[20];
                 file.ReadExactly(header);
@@ -260,7 +262,7 @@ public sealed class UnifiedMobileIntegrationTests {
             }
         }
 
-        // Verify ELF magic header + exported ABI symbols in libvocaloid4.so and libvocaloid6.so
+        // Verify ELF magic header + exported ABI symbols in libvocaloid4.so, libvocaloid6.so, and libvocaloid7.so
         byte[] v4Bytes = File.ReadAllBytes(libV4);
         Assert.Equal(0x7F, v4Bytes[0]);
         Assert.Equal((byte)'E', v4Bytes[1]);
@@ -280,5 +282,111 @@ public sealed class UnifiedMobileIntegrationTests {
         Assert.Contains("start_sec", v6Text);
         Assert.Contains("duration_sec", v6Text);
         Assert.Contains("midi_tone", v6Text);
+
+        byte[] v7Bytes = File.ReadAllBytes(libV7);
+        Assert.Equal(0x7F, v7Bytes[0]);
+        Assert.Equal((byte)'E', v7Bytes[1]);
+        string v7Text = Encoding.ASCII.GetString(v7Bytes);
+        Assert.Contains("v7_abi_version", v7Text);
+        Assert.Contains("v7_render", v7Text);
+        Assert.Contains("start_sec", v7Text);
+        Assert.Contains("duration_sec", v7Text);
+        Assert.Contains("midi_tone", v7Text);
+    }
+
+    private sealed class StubVocaloid7Backend : IVocaloidNativeBackend {
+        public VocaloidBankFamily? OpenedFamily { get; private set; }
+        public VocaloidBankFamily? RenderedFamily { get; private set; }
+        public bool IsAvailable(VocaloidBankFamily family) => family == VocaloidBankFamily.Vocaloid7;
+        public IntPtr OpenVoice(VocaloidBankFamily family, string bankDir, out string error) {
+            OpenedFamily = family;
+            error = string.Empty;
+            return new IntPtr(777);
+        }
+        public void CloseVoice(VocaloidBankFamily family, IntPtr handle) { }
+        public bool TryRender(VocaloidBankFamily family, IntPtr handle, string scoreJson, out float[] samples, out string error) {
+            RenderedFamily = family;
+            error = string.Empty;
+            samples = Enumerable.Repeat(0.25f, 4410).ToArray();
+            return true;
+        }
+        public string? Phonemize(VocaloidBankFamily family, IntPtr handle, string lyric) => "a";
+        public string? GetSpeakersJson(VocaloidBankFamily family, IntPtr handle) => "[]";
+    }
+
+    [Fact]
+    public async Task Vocaloid7_WithOpenWav_RoutesToV7Backend_WhileEncryptedVtb2StaysSilent() {
+        string temp = TestFixtures.CreateTempDir("vocaloid7_routing");
+        try {
+            // 1. V7 bank with .vmanifest + open a.wav -> renderable via libvocaloid7.so
+            string openDir = Path.Combine(temp, "OpenV7");
+            Directory.CreateDirectory(openDir);
+            File.WriteAllText(Path.Combine(openDir, "bank.vmanifest"),
+                "BankName=\"Open V7\"\nLanguage=\"ja\"\n[[VoiceType]]\nVoiceTypeName=\"Normal\"\n[[/VoiceType]]\n");
+            File.WriteAllBytes(Path.Combine(openDir, "a.wav"), new byte[64]);
+
+            var openInfo = VocaloidBankReader.InspectBankDirectory(openDir);
+            Assert.NotNull(openInfo);
+            Assert.Equal(VocaloidBankFamily.Vocaloid7, openInfo!.Family);
+            Assert.True(openInfo.HasOpenWavs);
+            Assert.False(openInfo.LikelyProtected);
+
+            using var openSinger = new VocaloidSinger(openInfo);
+            Assert.Contains("Original open WAV samples only", openSinger.OtherInfo);
+
+            var stub = new StubVocaloid7Backend();
+            var renderer = new VocaloidRenderer(stub);
+            var phrase = TestFixtures.CreateRenderPhrase(openSinger, renderer, ("a", 0, 480, 60));
+            var openResult = await renderer.Render(phrase, new Progress(1), 0, new CancellationTokenSource());
+            Assert.Equal(VocaloidBankFamily.Vocaloid7, stub.OpenedFamily);
+            Assert.Equal(VocaloidBankFamily.Vocaloid7, stub.RenderedFamily);
+            Assert.Contains(openResult.samples, s => Math.Abs(s) > 0.01f);
+
+            // 2. V7 bank with .vmanifest + encrypted .vtb2 only -> stays unavailable & silent
+            string encDir = Path.Combine(temp, "EncV7");
+            Directory.CreateDirectory(encDir);
+            File.WriteAllText(Path.Combine(encDir, "bank.vmanifest"),
+                "BankName=\"Encrypted V7\"\n[[VoiceType]]\nVoiceTypeName=\"AI\"\n[[/VoiceType]]\n");
+            File.WriteAllBytes(Path.Combine(encDir, "bank.vtb2"), new byte[] { 1, 2, 3, 4 });
+
+            var encInfo = VocaloidBankReader.InspectBankDirectory(encDir);
+            Assert.NotNull(encInfo);
+            Assert.Equal(VocaloidBankFamily.Vocaloid7, encInfo!.Family);
+            Assert.False(encInfo.HasOpenWavs);
+            Assert.False(encInfo.HasReadableDaisyDb);
+            Assert.True(encInfo.LikelyProtected);
+
+            using var encSinger = new VocaloidSinger(encInfo);
+            Assert.Contains("inference engine unavailable", encSinger.OtherInfo);
+
+            var stubEnc = new StubVocaloid7Backend();
+            var rendererEnc = new VocaloidRenderer(stubEnc);
+            var encPhrase = TestFixtures.CreateRenderPhrase(encSinger, rendererEnc, ("a", 0, 480, 60));
+            var encResult = await rendererEnc.Render(encPhrase, new Progress(1), 0, new CancellationTokenSource());
+            Assert.Null(stubEnc.OpenedFamily);
+            Assert.All(encResult.samples, s => Assert.Equal(0f, s));
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
+    [Fact]
+    public void Vocaloid7_JsonManifest_DetectsFamilyAndSpeakers() {
+        string temp = TestFixtures.CreateTempDir("vocaloid7_json");
+        try {
+            string bankDir = Path.Combine(temp, "V7JsonBank");
+            Directory.CreateDirectory(bankDir);
+            File.WriteAllText(Path.Combine(bankDir, "v7voice.json"),
+                "{\"name\":\"Miku V7 Test\",\"engine\":\"vocaloid7\",\"language\":\"en\",\"speakers\":[\"Normal\",\"Soft\"]}");
+
+            var info = VocaloidBankReader.InspectBankDirectory(bankDir);
+            Assert.NotNull(info);
+            Assert.Equal(VocaloidBankFamily.Vocaloid7, info!.Family);
+            Assert.Equal("Miku V7 Test", info.Name);
+            Assert.Equal("en", info.Language);
+            Assert.Equal(new[] { "Normal", "Soft" }, info.Speakers);
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
     }
 }

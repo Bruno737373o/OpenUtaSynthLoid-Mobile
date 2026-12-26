@@ -122,7 +122,7 @@ namespace OpenUtauMobile.Services
                 await StageSynthVPackageAsync(source, stagingRoot, progress, token);
                 return;
             }
-            if (sourceExt is ".ddb" or ".ddi" or ".vvd" or ".vdb" or ".v4db" or ".v5db" or ".v6" or ".v6db" or ".vvoice" or ".v6voice" or ".vbank" or ".vmanifest")
+            if (sourceExt is ".ddb" or ".ddi" or ".vvd" or ".vdb" or ".v4db" or ".v5db" or ".v6" or ".v6db" or ".v7" or ".v7db" or ".vvoice" or ".v6voice" or ".v7voice" or ".vtb2" or ".vbank" or ".vmanifest")
             {
                 await StageVocaloidPackageAsync(source, stagingRoot, progress, token);
                 return;
@@ -307,16 +307,17 @@ namespace OpenUtauMobile.Services
                 return;
             }
 
+            bool isV7 = ext is ".v7" or ".v7db" or ".v7voice" or ".vtb2";
             bool isV6 = ext is ".v5db" or ".v6" or ".v6db" or ".vvoice" or ".v6voice" or ".vbank" or ".onnx";
             var manifest = new JObject
             {
                 ["name"] = folderName,
-                ["engine"] = isV6 ? "vocaloid6" : "vocaloid4",
-                ["vendor"] = isV6 ? "Vocaloid 6" : "Vocaloid 4",
-                ["version"] = isV6 ? "6.0" : "4.0",
+                ["engine"] = isV7 ? "vocaloid7" : (isV6 ? "vocaloid6" : "vocaloid4"),
+                ["vendor"] = isV7 ? "Vocaloid 7" : (isV6 ? "Vocaloid 6" : "Vocaloid 4"),
+                ["version"] = isV7 ? "7.0" : (isV6 ? "6.0" : "4.0"),
                 ["language"] = "ja",
             };
-            if (isV6)
+            if (isV6 || isV7)
             {
                 manifest["support_languages"] = new JArray("ja", "en", "zh", "ko", "es");
             }
@@ -439,6 +440,10 @@ namespace OpenUtauMobile.Services
                         || fileName.Equals("ai_voice.json", StringComparison.OrdinalIgnoreCase)
                         || fileName.Equals("ai_config.json", StringComparison.OrdinalIgnoreCase)
                         || fileName.Equals("v6config.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("v7voice.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("vocaloid7.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("v7config.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("dvqm.dat", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".ddb", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".ddi", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".vvd", StringComparison.OrdinalIgnoreCase)
@@ -449,6 +454,10 @@ namespace OpenUtauMobile.Services
                         || fileName.EndsWith(".v6voice", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".v6", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".v6db", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v7", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v7db", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v7voice", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".vtb2", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".vbank", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".vmanifest", StringComparison.OrdinalIgnoreCase))
                     {

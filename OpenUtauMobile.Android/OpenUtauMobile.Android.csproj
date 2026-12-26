@@ -50,18 +50,24 @@
         <AndroidNativeLibrary Update="libs\x86_64\librynthvx.so" Abi="x86_64" />
     </ItemGroup>
 
-    <!-- Bibliotecas nativas dos motores Vocaloid 4 e 6 (clean-room, 16KB aligned) -->
+    <!-- Bibliotecas nativas dos motores Vocaloid 4, 6 e 7 (clean-room, 16KB aligned) -->
     <ItemGroup Condition="Exists('libs\arm64-v8a\libvocaloid4.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')">
         <AndroidNativeLibrary Update="libs\arm64-v8a\libvocaloid4.so" Abi="arm64-v8a" />
     </ItemGroup>
     <ItemGroup Condition="Exists('libs\arm64-v8a\libvocaloid6.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')">
         <AndroidNativeLibrary Update="libs\arm64-v8a\libvocaloid6.so" Abi="arm64-v8a" />
     </ItemGroup>
+    <ItemGroup Condition="Exists('libs\arm64-v8a\libvocaloid7.so') and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'android-arm64')">
+        <AndroidNativeLibrary Update="libs\arm64-v8a\libvocaloid7.so" Abi="arm64-v8a" />
+    </ItemGroup>
     <ItemGroup Condition="Exists('libs\x86_64\libvocaloid4.so') and ('$(RuntimeIdentifier)' == 'android-x64' or '$(BuildUniversalApk)' == 'true')">
         <AndroidNativeLibrary Update="libs\x86_64\libvocaloid4.so" Abi="x86_64" />
     </ItemGroup>
     <ItemGroup Condition="Exists('libs\x86_64\libvocaloid6.so') and ('$(RuntimeIdentifier)' == 'android-x64' or '$(BuildUniversalApk)' == 'true')">
         <AndroidNativeLibrary Update="libs\x86_64\libvocaloid6.so" Abi="x86_64" />
+    </ItemGroup>
+    <ItemGroup Condition="Exists('libs\x86_64\libvocaloid7.so') and ('$(RuntimeIdentifier)' == 'android-x64' or '$(BuildUniversalApk)' == 'true')">
+        <AndroidNativeLibrary Update="libs\x86_64\libvocaloid7.so" Abi="x86_64" />
     </ItemGroup>
 
     <!-- Biblioteca nativa do OpenSV+ (OpenFlat, 16KB aligned) -->

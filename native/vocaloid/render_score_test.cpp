@@ -4,7 +4,9 @@
 #include <iostream>
 #include <string>
 
-#if VOCALOID_FAMILY == 6
+#if VOCALOID_FAMILY == 7
+#define VOCALOID_ENTRY(name) v7_##name
+#elif VOCALOID_FAMILY == 6
 #define VOCALOID_ENTRY(name) v6_##name
 #else
 #define VOCALOID_ENTRY(name) v4_##name

@@ -24,10 +24,11 @@ endfunction()
 
 add_vocaloid_lib(vocaloid4 4)
 add_vocaloid_lib(vocaloid6 6)
+add_vocaloid_lib(vocaloid7 7)
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(family IN ITEMS 4 6)
+    foreach(family IN ITEMS 4 6 7)
         add_executable(vocaloid${family}_render_test render_score_test.cpp)
         target_compile_definitions(vocaloid${family}_render_test PRIVATE VOCALOID_FAMILY=${family})
         target_link_libraries(vocaloid${family}_render_test PRIVATE vocaloid${family})

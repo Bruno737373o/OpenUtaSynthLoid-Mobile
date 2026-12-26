@@ -1,8 +1,7 @@
-// Clean-room Vocaloid 4 (libvocaloid4.so) and Vocaloid 6 (libvocaloid6.so) native synthesis engine.
-// Supports recursive open WAV sample discovery (with oto.ini alias support and pitch-shifted OLA),
-// plus articulated 5-formant glottal-tract singing voice synthesis with full pitch curve, vibrato,
-// consonant bursts, breathiness, gender formant scaling, and tension spectral tilt.
-// Never bypasses DRM or decrypts proprietary containers.
+// Clean-room Vocaloid 4 (libvocaloid4.so), Vocaloid 6 (libvocaloid6.so), and Vocaloid 7 (libvocaloid7.so)
+// native synthesis engine. Supports unencrypted Daisy (.ddi+.ddb) banks with formant-preserving TD-PSOLA,
+// VQM/dvqm.dat detection, and recursive open WAV sample discovery (with oto.ini alias support).
+// Never bypasses DRM or decrypts proprietary containers (.vtb2 / encrypted V4/V6/V7).
 
 #include <algorithm>
 #include <array>
@@ -72,6 +71,7 @@ struct DaisyUnit {
 struct DaisyDatabase {
     fs::path ddb_path;
     uint64_t ddb_size = 0;
+    bool has_vqm = false;
     std::vector<std::string> phonemes;
     std::unordered_map<std::string, uint32_t> exact_phone_to_id;
     std::unordered_map<std::string, uint32_t> lower_phone_to_id;
@@ -197,6 +197,7 @@ struct DaisyDatabase {
 
         ddb_path = ddb_p;
         ddb_size = ddb_sz;
+        has_vqm = (find_tag(b, phdc + 16, b.size(), "VQM ", 4) != std::string::npos);
 
         // Parse STA -> STAu -> STAp stationary units.
         size_t sta_off = find_tag(b, phdc + 16, b.size(), "STA ", 4);
@@ -337,6 +338,7 @@ struct VoiceHandle {
     bool has_open_wav = false;
     bool has_open_onnx = false;
     bool has_daisy_db = false;
+    bool has_vqm = false;
     uint32_t voice_seed = 0;
     std::unordered_map<std::string, std::shared_ptr<const WavSample>> wav_samples;
     std::unique_ptr<DaisyDatabase> daisy;
@@ -864,6 +866,91 @@ void mix_daisy_slice(const WavSample& sample, size_t dst_start, size_t dst_len,
         return static_cast<float>(sample.pcm[p0] * (1.0 - frac) + sample.pcm[std::min(p0 + 1, sample.pcm.size() - 1)] * frac);
     };
 
+    if (pitch_track && sample.base_hz >= 55.0 && sample.base_hz <= 1100.0 && sample.pcm.size() >= 64) {
+        // Formant-preserving Hann-windowed TD-PSOLA (keeps vocal timbre locked to gender/formant_ratio
+        // while transposing pitch cleanly to target_hz, matching DSE/Daisy KeepTimbre synthesis).
+        const double t0_src = std::clamp(static_cast<double>(sample.sample_rate) / sample.base_hz, 24.0, 1200.0);
+        const double win_half_src = t0_src;
+        std::vector<float> buf(n_samples, 0.0f);
+        std::vector<float> norm(n_samples, 0.0f);
+
+        double out_pos = 0.0;
+        double src_pos = std::min(win_half_src, static_cast<double>(sample.pcm.size() - 1) * 0.5);
+        while (out_pos < static_cast<double>(n_samples)) {
+            const size_t center_out = static_cast<size_t>(out_pos);
+            const double t_local = out_pos / static_cast<double>(sr);
+            const double t_global = static_cast<double>(dst_start + center_out) / static_cast<double>(sr);
+            double midi = sample_curve(score.pitch_curve, t_global, note.midi_tone);
+            if (score.pitch_curve.empty() && loop_sustain && note.duration_sec > 0.28 && t_local > 0.18) {
+                double vib_depth = std::min(1.0, (t_local - 0.18) / 0.22) * 0.14;
+                midi += vib_depth * std::sin(kTwoPi * 5.4 * t_local);
+            }
+            const double tone_shift = std::clamp(sample_curve(score.tone_shift, t_global, 0.0), -400.0, 400.0);
+            const double gender = std::clamp(sample_curve(score.gender, t_global, 0.0), -1.0, 1.0);
+            midi += tone_shift / 100.0;
+
+            const double target_hz = std::clamp(440.0 * std::pow(2.0, (midi - 69.0) / 12.0), 55.0, 1400.0);
+            const double t_target = std::clamp(static_cast<double>(sr) / target_hz, 24.0, 1600.0);
+            const double formant_ratio = std::clamp(std::pow(2.0, -gender * 0.16) * sr_ratio, 0.55, 1.85);
+            const int half_out = std::clamp(static_cast<int>(std::round(win_half_src / formant_ratio)), 16, 1600);
+            const double denom = static_cast<double>(half_out);
+
+            for (int k = -half_out; k <= half_out; ++k) {
+                int oi = static_cast<int>(center_out) + k;
+                if (oi < 0 || oi >= static_cast<int>(n_samples)) continue;
+                double sp = src_pos + static_cast<double>(k) * formant_ratio;
+                if (sp < 0.0 || sp >= static_cast<double>(sample.pcm.size() - 1)) continue;
+                double w = 0.5 * (1.0 + std::cos(kPi * static_cast<double>(k) / denom));
+                buf[static_cast<size_t>(oi)] += static_cast<float>(read_interp(sp) * w);
+                norm[static_cast<size_t>(oi)] += static_cast<float>(w);
+            }
+
+            out_pos += t_target;
+            if (loop_sustain) {
+                src_pos += t_target * sr_ratio;
+                if (loop_len > 1.0 && src_pos >= static_cast<double>(loop_end)) {
+                    src_pos = static_cast<double>(loop_start) + std::fmod(src_pos - static_cast<double>(loop_start), loop_len);
+                }
+            } else {
+                double frac = out_pos / static_cast<double>(std::max<size_t>(1, n_samples));
+                src_pos = frac * static_cast<double>(sample.pcm.size() - 1);
+                if (src_pos >= static_cast<double>(sample.pcm.size() - 1)) break;
+            }
+        }
+
+        uint32_t rng = 0x9E3779B9u ^ static_cast<uint32_t>(dst_start);
+        auto next_noise = [&]() -> double {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            return (static_cast<double>(rng) / 4294967295.0) * 2.0 - 1.0;
+        };
+        float prev_s = 0.0f;
+        double hp_state = 0.0;
+        for (size_t i = 0; i < n_samples; ++i) {
+            float s = norm[i] > 1e-4f ? (buf[i] / norm[i]) : 0.0f;
+            const double t_global = static_cast<double>(dst_start + i) / static_cast<double>(sr);
+            const double tension = std::clamp(sample_curve(score.tension, t_global, 0.0), -1.0, 1.0);
+            const double breath = std::clamp(sample_curve(score.breathiness, t_global, 0.0), -1.0, 1.0);
+            const double voicing = std::clamp(sample_curve(score.voicing, t_global, 1.0), 0.0, 1.0);
+
+            float tilted = s + static_cast<float>(tension * 0.18) * (s - prev_s);
+            prev_s = s;
+            double air = std::max(0.0, breath) * 0.08 + (1.0 - voicing) * 0.06;
+            if (air > 1e-4) {
+                double wn = next_noise();
+                double hp = wn - 0.85 * hp_state;
+                hp_state = wn;
+                tilted += static_cast<float>(hp * air * std::min(1.0f, std::fabs(s) * 2.5f + 0.08f));
+            }
+            const double attack = std::min(1.0, static_cast<double>(i) / attack_len);
+            const double release = std::min(1.0, static_cast<double>(n_samples - 1 - i) / release_len);
+            const double env = attack * release * (0.25 + 0.75 * voicing);
+            mix[dst_start + i] += static_cast<float>(tilted * env * 0.90);
+        }
+        return;
+    }
+
     double read_pos = 0.0;
     double step_fallback = loop_sustain
         ? sr_ratio
@@ -1147,7 +1234,7 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
     h->bank_dir = bank_dir;
     h->name = root.filename().string();
     if (h->name.empty()) {
-        h->name = VOCALOID_FAMILY == 6 ? "Vocaloid6" : "Vocaloid4";
+        h->name = VOCALOID_FAMILY == 7 ? "Vocaloid7" : (VOCALOID_FAMILY == 6 ? "Vocaloid6" : "Vocaloid4");
     }
     h->voice_seed = fnv1a(h->name);
 
@@ -1171,6 +1258,9 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
         std::string ext = to_lower(it->path().extension().string());
         if (fname == "oto.ini") {
             oto_files.push_back(it->path());
+        } else if (fname == "dvqm.dat") {
+            h->has_vqm = true;
+            h->has_proprietary = true;
         } else if (ext == ".ddi") {
             h->has_proprietary = true;
             ddi_files.push_back(it->path());
@@ -1178,7 +1268,8 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
             h->has_proprietary = true;
             ddb_files.push_back(it->path());
         } else if (ext == ".vvd" || ext == ".vdb" || ext == ".v4db" ||
-            ext == ".v5db" || ext == ".v6" || ext == ".v6db" || ext == ".vvoice" || ext == ".v6voice" || ext == ".vbank") {
+            ext == ".v5db" || ext == ".v6" || ext == ".v6db" || ext == ".v7" || ext == ".v7db" ||
+            ext == ".vvoice" || ext == ".v6voice" || ext == ".v7voice" || ext == ".vtb2" || ext == ".vbank") {
             h->has_proprietary = true;
         } else if (ext == ".onnx") {
             h->has_open_onnx = true;
@@ -1196,6 +1287,7 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
             if (to_lower(ddb_path.stem().string()) != stem) continue;
             auto db = std::make_unique<DaisyDatabase>();
             if (db->load(ddi_path, ddb_path)) {
+                h->has_vqm = h->has_vqm || db->has_vqm;
                 h->daisy = std::move(db);
                 h->has_daisy_db = true;
                 break;
@@ -1369,7 +1461,7 @@ char* speakers_impl(void* handle) {
         return nullptr;
     }
     auto* h = static_cast<VoiceHandle*>(handle);
-    std::string engine = VOCALOID_FAMILY == 6 ? "Vocaloid6" : "Vocaloid4";
+    std::string engine = VOCALOID_FAMILY == 7 ? "Vocaloid7" : (VOCALOID_FAMILY == 6 ? "Vocaloid6" : "Vocaloid4");
     std::string mode = h->has_daisy_db ? "daisy_ddb" : (h->has_open_wav ? "open_wav" : "unavailable");
     std::string escaped;
     for (char c : h->name) {
@@ -1377,7 +1469,8 @@ char* speakers_impl(void* handle) {
         escaped.push_back(c);
     }
     std::string json = "[{\"id\":\"default\",\"name\":\"" + escaped + "\",\"engine\":\"" + engine +
-                       "\",\"mode\":\"" + mode + "\",\"protected\":false}]";
+                       "\",\"mode\":\"" + mode + "\",\"vqm\":" + (h->has_vqm ? "true" : "false") +
+                       ",\"protected\":false}]";
     return dup_cstring(json);
 }
 
@@ -1409,7 +1502,19 @@ char* phonemize_impl(void* /*handle*/, const char* lyric, const char* language) 
 
 } // namespace
 
-#if VOCALOID_FAMILY == 6
+#if VOCALOID_FAMILY == 7
+V_EXPORT uint32_t v7_abi_version() { return 1; }
+V_EXPORT void* v7_voice_open(const char* bank_dir) { return open_voice_impl(bank_dir); }
+V_EXPORT void v7_voice_close(void* handle) { delete static_cast<VoiceHandle*>(handle); }
+V_EXPORT char* v7_speakers(void* handle) { return speakers_impl(handle); }
+V_EXPORT char* v7_phonemize(void* handle, const char* lyric, const char* language) { return phonemize_impl(handle, lyric, language); }
+V_EXPORT float* v7_render(void* handle, const char* score_json, size_t* out_len) { return render_impl(handle, score_json, out_len); }
+V_EXPORT void v7_free_buffer(float* ptr, size_t /*len*/) { std::free(ptr); }
+V_EXPORT void v7_free_string(char* ptr) { std::free(ptr); }
+V_EXPORT const char* v7_last_error() {
+    return g_last_error.empty() ? nullptr : g_last_error.c_str();
+}
+#elif VOCALOID_FAMILY == 6
 V_EXPORT uint32_t v6_abi_version() { return 1; }
 V_EXPORT void* v6_voice_open(const char* bank_dir) { return open_voice_impl(bank_dir); }
 V_EXPORT void v6_voice_close(void* handle) { delete static_cast<VoiceHandle*>(handle); }

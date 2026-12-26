@@ -101,8 +101,13 @@ namespace OpenUtau.Core.Vocaloid {
 
         private string BuildOtherInfo() {
             if (BankInfo.Family == VocaloidBankFamily.Vocaloid7) {
+                string status = BankInfo.HasReadableDaisyDb
+                    ? "Native DSE7/Daisy DDB/DDI engine ready"
+                    : BankInfo.HasOpenWavs
+                        ? "Original open WAV samples only"
+                        : "Voicebank metadata imported; compatible Android inference engine unavailable.";
                 return "Engine: VOCALOID7\nVoice types: " + string.Join(", ", BankInfo.Speakers)
-                    + "\nSynthesis: Voicebank metadata imported; compatible Android inference engine unavailable.";
+                    + "\nSynthesis: " + status;
             }
             string engineLabel = BankInfo.Family == VocaloidBankFamily.Vocaloid6 ? "VOCALOID6" : "VOCALOID4";
             var lines = new List<string> {

@@ -77,7 +77,9 @@ namespace OpenUtau.Core.Vocaloid {
                     return result;
                 }
 
-                if (singer.Family == VocaloidBankFamily.Vocaloid7) {
+                if (singer.Family == VocaloidBankFamily.Vocaloid7
+                    && !singer.BankInfo.HasReadableDaisyDb
+                    && !singer.BankInfo.HasOpenWavs) {
                     Log.Warning("VocaloidRenderer: VOCALOID7 inference unavailable for {Bank}", singer.Name);
                     result.samples = new float[sampleCount];
                     return result;
