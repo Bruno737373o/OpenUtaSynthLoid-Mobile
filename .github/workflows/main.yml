@@ -180,7 +180,7 @@ jobs:
           echo "Build number: $BUILD_NUMBER"
 
   android-canary:
-    name: Android ARM64 预览构建
+    name: Android Universal 预览构建
     if: github.event_name == 'push'
     needs: prepare
     permissions:
@@ -191,8 +191,8 @@ jobs:
       build_number: ${{ fromJSON(needs.prepare.outputs.build_number) }}
       source_sha: ${{ github.sha }}
       action_run_id: ${{ github.run_id }}
-      arch: arm64
-      rid: android-arm64
+      arch: universal
+      rid: ''
       version_lyrics: ${{ needs.prepare.outputs.version_lyrics }}
     secrets: inherit
 

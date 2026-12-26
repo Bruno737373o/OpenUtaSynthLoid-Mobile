@@ -6,9 +6,9 @@ namespace OpenUtau.Core.SynthV;
 /// <summary>SynthV/Flat 声库常见的图标/头像和立绘/背景文件名。</summary>
 public static class SynthVImageFiles
 {
-    public static readonly string[] AvatarStems = { "profile", "icon" };
+    public static readonly string[] AvatarStems = { "profile", "icon", "avatar", "character", "logo", "thumb" };
 
-    public static readonly string[] PortraitStems = { "background", "portrait" };
+    public static readonly string[] PortraitStems = { "background", "portrait", "jacket", "cover", "illustration" };
 
     public static readonly string[] Extensions = { ".png", ".jpg", ".bmp", ".webp" };
 

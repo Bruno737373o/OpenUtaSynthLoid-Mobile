@@ -227,9 +227,6 @@ namespace OpenUtau.Core.Render {
             var newCancellation = ReplaceRenderCancellation(ref cancellation);
             var trackMixes = new List<SlotMixSource>();
             var requests = PrepareRequests();
-            if (requests.Length == 0) {
-                return trackMixes;
-            }
             var specs = new List<MixPlanner.SlotSpec>();
             foreach (var request in requests) {
                 for (int i = 0; i < request.phrases.Length; ++i) {
@@ -238,21 +235,50 @@ namespace OpenUtau.Core.Render {
                         request.phraseOffsetMs[i], request.phraseEstimatedLengthMs[i], 1));
                 }
             }
+            Dictionary<UWavePart, (double offsetMs, double estimatedLengthMs, int channels, float[] pcm)> waveTrims = null;
+            foreach (var part in project.parts.OfType<UWavePart>()) {
+                if (trackNo != -1 && part.trackNo != trackNo) {
+                    continue;
+                }
+                if (part.Samples == null) {
+                    continue;
+                }
+                if (part.trackNo < project.tracks.Count && Preferences.Default.SkipRenderingMutedTracks && project.tracks[part.trackNo].Muted) {
+                    continue;
+                }
+                var trim = part.GetTrimmedSamples(project);
+                waveTrims ??= new Dictionary<UWavePart, (double offsetMs, double estimatedLengthMs, int channels, float[] pcm)>();
+                waveTrims[part] = trim;
+                specs.Add(new MixPlanner.SlotSpec(part, part.trackNo, 0, trim.offsetMs, trim.estimatedLengthMs, trim.channels));
+            }
+            if (specs.Count == 0) {
+                return trackMixes;
+            }
             planner.BeginSession(specs);
-            Enumerable.Range(0, requests.Max(req => req.trackNo) + 1)
-                .Select(trackNo => requests.Where(req => req.trackNo == trackNo).ToArray())
-                .ToList()
-                .ForEach(trackRequests => {
-                    if (trackRequests.Length == 0) {
-                        trackMixes.Add(null);
-                    } else {
+            int maxTrack = Math.Max(project.tracks.Count - 1, specs.Max(s => s.TrackNo));
+            for (int t = 0; t <= maxTrack; ++t) {
+                var trackRequests = requests.Where(req => req.trackNo == t).ToArray();
+                bool hasWaves = false;
+                if (waveTrims != null) {
+                    foreach (var wave in waveTrims.Keys) {
+                        if (wave.trackNo != t) continue;
+                        var trim = waveTrims[wave];
+                        planner.RegisterWavePcm(wave, trim.offsetMs, trim.estimatedLengthMs, trim.channels, trim.pcm);
+                        hasWaves = true;
+                    }
+                }
+                if (trackRequests.Length == 0 && !hasWaves) {
+                    trackMixes.Add(null);
+                } else {
+                    if (trackRequests.Length > 0) {
                         RenderRequests(trackRequests, newCancellation, false, planner);
                         if (newCancellation.IsCancellationRequested) {
                             throw new ExportCanceledException(newCancellation.Token);
                         }
-                        trackMixes.Add(planner.GetTrackSource(trackRequests[0].trackNo));
                     }
-                });
+                    trackMixes.Add(planner.GetTrackSource(t));
+                }
+            }
             return trackMixes;
         }
 

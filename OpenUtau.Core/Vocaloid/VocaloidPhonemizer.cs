@@ -3,15 +3,17 @@
 // into Vocaloid X-SAMPA phonemes, and supports native v4_phonemize / v6_phonemize when available.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using OpenUtau.Api;
+using OpenUtau.Core.SynthV;
 using OpenUtau.Core.Ustx;
 
 namespace OpenUtau.Core.Vocaloid {
-    [Phonemizer("Vocaloid Auto Phonemizer", "V4/V6 AUTO", language: "MULTILANG")]
-    public sealed class VocaloidPhonemizer : Phonemizer {
-        private string defaultLang = "ja";
-        private string lastLang = "ja";
-        private VocaloidSinger? currentSinger;
+    public abstract class VocaloidBasePhonemizer : Phonemizer {
+        protected string defaultLang = "ja";
+        protected string lastLang = "ja";
+        protected string? fixedLang;
+        protected VocaloidSinger? currentSinger;
 
         public override void SetSinger(USinger singer) {
             if (singer is VocaloidSinger vs) {
@@ -39,49 +41,15 @@ namespace OpenUtau.Core.Vocaloid {
                 return MakeSimpleResult(raw);
             }
 
-            // Explicit language override (e.g. "ja:か", "en:la", "pt:sa")
-            string lang = defaultLang;
-            string lyric = raw;
-            int colon = raw.IndexOf(':');
-            if (colon > 0 && colon < raw.Length - 1) {
-                string candidate = raw[..colon].Trim().ToLowerInvariant();
-                if (candidate is "ja" or "jp" or "en" or "zh" or "ko" or "es" or "pt") {
-                    lang = VocaloidBankReader.NormalizeLanguage(candidate);
-                    lyric = raw[(colon + 1)..].Trim();
-                }
-            } else {
-                lang = DetectLanguage(lyric);
-            }
+            var parsed = VocaloidPhonemizer.ParseLyric(raw);
+            string lang = parsed.Language ?? fixedLang ?? DetectLanguage(parsed.Lyric);
+            string lyric = parsed.Lyric;
 
             lastLang = lang;
-            string xsampa = ConvertToVocaloidXSampa(lyric, lang);
+            string xsampa = !string.IsNullOrWhiteSpace(note.phoneticHint)
+                ? note.phoneticHint.Trim()
+                : parsed.Phonemes ?? VocaloidPhonemizer.ConvertToVocaloidXSampa(lyric, lang);
             return MakeSimpleResult($"{lang}:{xsampa}");
-        }
-
-        public static string ConvertToVocaloidXSampa(string lyric, string lang) {
-            string trimmed = lyric.Trim();
-            if (string.IsNullOrEmpty(trimmed)) return "a";
-
-            if (lang == "ja") {
-                string hira = ToHiragana(trimmed);
-                if (JaKanaToXSampa.TryGetValue(hira, out string? mapped)) return mapped;
-                string lower = trimmed.ToLowerInvariant();
-                if (JaRomajiToXSampa.TryGetValue(lower, out string? romajiMapped)) return romajiMapped;
-                return lower;
-            }
-
-            if (lang is "pt" or "es") {
-                string lower = trimmed.ToLowerInvariant()
-                    .Replace('á', 'a').Replace('à', 'a').Replace('â', 'a').Replace('ã', 'a')
-                    .Replace('é', 'e').Replace('ê', 'e')
-                    .Replace('í', 'i')
-                    .Replace('ó', 'o').Replace('ô', 'o').Replace('õ', 'o')
-                    .Replace('ú', 'u').Replace('ç', 's').Replace('ñ', 'J');
-                if (JaRomajiToXSampa.TryGetValue(lower, out string? mapped)) return mapped;
-                return lower;
-            }
-
-            return trimmed.ToLowerInvariant();
         }
 
         private string DetectLanguage(string text) {
@@ -90,10 +58,138 @@ namespace OpenUtau.Core.Vocaloid {
                 if (c is >= '\uAC00' and <= '\uD7AF') return "ko";
                 if (c is >= '\u4E00' and <= '\u9FFF') return "zh";
                 if (c is 'ñ' or 'Ñ' or '¿' or '¡') return "es";
-                if ("ãõçáéíóúâêôàÃÕÇÁÉÍÓÚÂÊÔÀ".Contains(c)) return "pt";
+                if ("ãõçêôàÃÕÇÊÔÀ".Contains(c)) return "pt";
+                if ("áéíóúÁÉÍÓÚ".Contains(c)) return lastLang == "es" ? "es" : "pt";
             }
             return lastLang;
         }
+    }
+
+    [Phonemizer("Vocaloid Auto Phonemizer", "V4/V6 AUTO", language: "MULTILANG")]
+    public sealed class VocaloidPhonemizer : VocaloidBasePhonemizer {
+        /// <summary>读取歌词中的语言前缀和显式音素覆盖。</summary>
+        public static (string Lyric, string? Language, string? Phonemes) ParseLyric(string text) {
+            string lyric = text.Trim();
+            string? language = null;
+            string? phonemes = null;
+            int colon = lyric.IndexOfAny([':', '：']);
+            if (colon > 0 && colon < lyric.Length - 1) {
+                string prefix = lyric[..colon].Trim().ToLowerInvariant();
+                if (prefix is "ja" or "jp" or "en" or "zh" or "cn" or "ko" or "kr" or "es" or "sp" or "pt" or "pt-br") {
+                    language = VocaloidBankReader.NormalizeLanguage(prefix);
+                    lyric = lyric[(colon + 1)..].Trim();
+                }
+            }
+            int opening = lyric.IndexOf('[');
+            if (opening > 0 && lyric.EndsWith(']')) {
+                string overrideText = lyric[(opening + 1)..^1].Trim();
+                if (overrideText.Length > 0 && !overrideText.Contains('[') && !overrideText.Contains(']')) {
+                    phonemes = string.Join(" ", overrideText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+                    lyric = lyric[..opening].TrimEnd();
+                }
+            }
+            return (lyric, language, phonemes);
+        }
+
+        public static string ConvertToVocaloidXSampa(string lyric, string lang) {
+            var parsed = ParseLyric(lyric);
+            if (parsed.Phonemes != null) return parsed.Phonemes;
+            string trimmed = parsed.Lyric;
+            if (string.IsNullOrEmpty(trimmed)) return "a";
+            if (trimmed.Contains(' ')) return trimmed;
+
+            string normLang = parsed.Language ?? VocaloidBankReader.NormalizeLanguage(lang);
+            return normLang switch {
+                "ja" => ConvertJapanese(trimmed),
+                "en" => ConvertEnglish(trimmed),
+                "zh" => string.Join(" ", SynthVBasePhonemizer.ConvertToPhonemes(trimmed, "mandarin")),
+                "ko" => string.Join(" ", SynthVBasePhonemizer.ConvertToPhonemes(trimmed, "korean")),
+                "pt" => string.Join(" ", SynthVBasePhonemizer.ConvertToPhonemes(trimmed, "portuguese")),
+                "es" => string.Join(" ", SynthVBasePhonemizer.ConvertToPhonemes(trimmed, "spanish")),
+                _ => ConvertJapanese(trimmed),
+            };
+        }
+
+        private static string ConvertJapanese(string trimmed) {
+            string hira = ToHiragana(trimmed);
+            if (JaKanaToXSampa.TryGetValue(hira, out string? mapped)) return mapped;
+            string lower = trimmed.ToLowerInvariant();
+            if (JaRomajiToXSampa.TryGetValue(lower, out string? romajiMapped)) return romajiMapped;
+
+            // Multi-kana decomposition (e.g. "さくら", "ミク", "ファ", "っ", "ー")
+            var tokens = new List<string>();
+            int i = 0;
+            while (i < hira.Length) {
+                if (hira[i] == 'ー' || hira[i] == '-') {
+                    string? lastVowel = tokens.LastOrDefault(t => t is "a" or "i" or "M" or "e" or "o");
+                    if (lastVowel != null) tokens.Add(lastVowel);
+                    i++;
+                    continue;
+                }
+                if (i + 1 < hira.Length && JaKanaToXSampa.TryGetValue(hira.Substring(i, 2), out string? pair)) {
+                    tokens.AddRange(pair.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+                    i += 2;
+                    continue;
+                }
+                if (JaKanaToXSampa.TryGetValue(hira.Substring(i, 1), out string? single)) {
+                    tokens.AddRange(single.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+                    i++;
+                    continue;
+                }
+                i++;
+            }
+            if (tokens.Count > 0) return string.Join(" ", tokens);
+
+            // Greedy multi-syllable romaji segmentation (e.g. "sakura" -> "s a k M 4 a")
+            var romajiOut = new List<string>();
+            int pos = 0;
+            while (pos < lower.Length) {
+                if (lower[pos] == 'n' && pos + 1 < lower.Length && lower[pos + 1] == 'n') {
+                    romajiOut.Add("N\\");
+                    pos += (pos + 2 < lower.Length && "aiueoy".Contains(lower[pos + 2])) ? 1 : 2;
+                    continue;
+                }
+                bool matched = false;
+                for (int len = Math.Min(3, lower.Length - pos); len >= 1; len--) {
+                    string sub = lower.Substring(pos, len);
+                    if (len == 1 && sub == "n" && pos + 1 < lower.Length && "aiueoy".Contains(lower[pos + 1])) {
+                        continue;
+                    }
+                    if (JaRomajiToXSampa.TryGetValue(sub, out string? seg)) {
+                        romajiOut.AddRange(seg.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+                        pos += len;
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) pos++;
+            }
+            return romajiOut.Count > 0 ? string.Join(" ", romajiOut) : lower;
+        }
+
+        private static string ConvertEnglish(string trimmed) {
+            string lower = trimmed.ToLowerInvariant();
+            if (EnWordToXSampa.TryGetValue(lower, out string? exact)) return exact;
+            var svPhones = SynthVBasePhonemizer.ConvertToPhonemes(lower, "english");
+            var mapped = svPhones.Select(p => ArpabetToVocaloidXSampa.TryGetValue(p, out string? x) ? x : p);
+            return string.Join(" ", mapped);
+        }
+
+        private static readonly Dictionary<string, string> EnWordToXSampa = new(StringComparer.OrdinalIgnoreCase) {
+            ["hello"] = "h e l @U", ["world"] = "w @r l d", ["love"] = "l V v",
+            ["sing"] = "s I N", ["you"] = "j u", ["me"] = "m i", ["my"] = "m aI",
+            ["the"] = "D @", ["to"] = "t u", ["and"] = "{ n d", ["la"] = "l Q",
+            ["ah"] = "Q", ["oh"] = "@U", ["star"] = "s t Q r", ["dream"] = "d r i m",
+        };
+
+        private static readonly Dictionary<string, string> ArpabetToVocaloidXSampa = new(StringComparer.OrdinalIgnoreCase) {
+            ["aa"] = "Q", ["ae"] = "{", ["ah"] = "V", ["ao"] = "O", ["aw"] = "aU",
+            ["ax"] = "@", ["ay"] = "aI", ["eh"] = "e", ["er"] = "@r", ["ey"] = "eI",
+            ["ih"] = "I", ["iy"] = "i", ["ow"] = "@U", ["oy"] = "OI", ["uh"] = "U",
+            ["uw"] = "u", ["hh"] = "h", ["sh"] = "S", ["ch"] = "tS", ["jh"] = "dZ",
+            ["th"] = "T", ["dh"] = "D", ["ng"] = "N", ["y"] = "j",
+            ["dx"] = "4", ["zh"] = "Z", ["q"] = "?", ["dr"] = "d r", ["tr"] = "t r",
+        };
 
         private static string ToHiragana(string input) {
             var chars = input.ToCharArray();
@@ -129,6 +225,17 @@ namespace OpenUtau.Core.Vocaloid {
             ["ひゃ"] = "C a", ["ひゅ"] = "C M", ["ひょ"] = "C o",
             ["みゃ"] = "m' a", ["みゅ"] = "m' M", ["みょ"] = "m' o",
             ["りゃ"] = "4' a", ["りゅ"] = "4' M", ["りょ"] = "4' o",
+            ["ぎゃ"] = "g' a", ["ぎゅ"] = "g' M", ["ぎょ"] = "g' o",
+            ["じゃ"] = "dZ a", ["じゅ"] = "dZ M", ["じょ"] = "dZ o",
+            ["びゃ"] = "b' a", ["びゅ"] = "b' M", ["びょ"] = "b' o",
+            ["ぴゃ"] = "p' a", ["ぴゅ"] = "p' M", ["ぴょ"] = "p' o",
+            ["ふぁ"] = "p\\ a", ["ふぃ"] = "p\\ i", ["ふぇ"] = "p\\ e", ["ふぉ"] = "p\\ o",
+            ["てぃ"] = "t' i", ["でぃ"] = "d' i", ["とぅ"] = "t M", ["どぅ"] = "d M",
+            ["しぇ"] = "S e", ["じぇ"] = "dZ e", ["ちぇ"] = "tS e",
+            ["つぁ"] = "ts a", ["つぃ"] = "ts i", ["つぇ"] = "ts e", ["つぉ"] = "ts o",
+            ["うぃ"] = "w i", ["うぇ"] = "w e", ["うぉ"] = "w o",
+            ["ゔ"] = "b M", ["ゔぁ"] = "b a", ["ゔぃ"] = "b' i", ["ゔぇ"] = "b e", ["ゔぉ"] = "b o",
+            ["っ"] = "cl",
         };
 
         private static readonly Dictionary<string, string> JaRomajiToXSampa = new(StringComparer.OrdinalIgnoreCase) {
@@ -149,5 +256,35 @@ namespace OpenUtau.Core.Vocaloid {
             ["la"] = "4 a", ["li"] = "4' i", ["lu"] = "4 M", ["le"] = "4 e", ["lo"] = "4 o",
             ["wa"] = "w a", ["wo"] = "o", ["n"] = "N\\",
         };
+    }
+
+    [Phonemizer("Vocaloid Japanese Phonemizer", "V4/V6 JA", language: "JA")]
+    public sealed class VocaloidJaPhonemizer : VocaloidBasePhonemizer {
+        public VocaloidJaPhonemizer() { fixedLang = "ja"; }
+    }
+
+    [Phonemizer("Vocaloid English Phonemizer", "V4/V6 EN", language: "EN")]
+    public sealed class VocaloidEnPhonemizer : VocaloidBasePhonemizer {
+        public VocaloidEnPhonemizer() { fixedLang = "en"; }
+    }
+
+    [Phonemizer("Vocaloid Mandarin Phonemizer", "V4/V6 ZH", language: "ZH")]
+    public sealed class VocaloidZhPhonemizer : VocaloidBasePhonemizer {
+        public VocaloidZhPhonemizer() { fixedLang = "zh"; }
+    }
+
+    [Phonemizer("Vocaloid Korean Phonemizer", "V4/V6 KO", language: "KO")]
+    public sealed class VocaloidKoPhonemizer : VocaloidBasePhonemizer {
+        public VocaloidKoPhonemizer() { fixedLang = "ko"; }
+    }
+
+    [Phonemizer("Vocaloid Spanish Phonemizer", "V4/V6 ES", language: "ES")]
+    public sealed class VocaloidEsPhonemizer : VocaloidBasePhonemizer {
+        public VocaloidEsPhonemizer() { fixedLang = "es"; }
+    }
+
+    [Phonemizer("Vocaloid Portuguese Phonemizer", "V4/V6 PT", language: "PT")]
+    public sealed class VocaloidPtPhonemizer : VocaloidBasePhonemizer {
+        public VocaloidPtPhonemizer() { fixedLang = "pt"; }
     }
 }

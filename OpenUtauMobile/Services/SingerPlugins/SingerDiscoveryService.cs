@@ -216,7 +216,11 @@ namespace OpenUtauMobile.Services.SingerPlugins
 
         private static void DisposeSinger(USinger singer)
         {
-            try { (singer as IDisposable)?.Dispose(); }
+            try
+            {
+                singer.FreeMemory();
+                (singer as IDisposable)?.Dispose();
+            }
             catch (Exception exception) { Log.Warning(exception, "Failed to dispose singer instance {SingerType}", singer.GetType().FullName); }
         }
 

@@ -2,17 +2,22 @@
 //   - SynthV 1 (.svpk -> voice.nofs container)
 //   - SynthV Flat (.sfpk -> decrypted DNNI models + opensv-voice.json)
 //   - SynthV 2 (voice.json with model_files / OpenSV voice document)
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace OpenUtau.Core.SynthV {
 
     public enum SynthVBankFormat {
         Unknown,
         SynthV1Container,
+        SynthV1Standard,
         SynthVFlat,
         SynthV2Document,
         SynthV2ModelFiles,
+        SynthV2ResourceArchive,
     }
 
     /// <summary>Unified voice.json / opensv-voice.json manifest for SynthV 1, SynthV Flat, and SynthV 2 voicebanks.</summary>
@@ -40,6 +45,10 @@ namespace OpenUtau.Core.SynthV {
         [JsonProperty("styles")]
         public List<SynthVStyle> Styles { get; set; } = new();
 
+        /// <summary>Optional SynthV 2 vocal_modes field (either string names or style objects).</summary>
+        [JsonProperty("vocal_modes")]
+        public JArray? VocalModes { get; set; }
+
         /// <summary>Package layout tag: empty for SV1/SV2, "sfpk" for SynthV Flat.</summary>
         [JsonProperty("format")]
         public string Format { get; set; } = string.Empty;
@@ -47,6 +56,10 @@ namespace OpenUtau.Core.SynthV {
         /// <summary>List of model IDs for SynthV Flat packages.</summary>
         [JsonProperty("models")]
         public List<string> Models { get; set; } = new();
+
+        /// <summary>版本化 SV2 资源包内保留的模型路径。</summary>
+        [JsonProperty("resource_models", NullValueHandling = NullValueHandling.Ignore)]
+        public List<string>? ResourceModels { get; set; }
 
         /// <summary>Container filename for SynthV 1 packages (typically "voice.nofs").</summary>
         [JsonProperty("container")]
@@ -57,6 +70,16 @@ namespace OpenUtau.Core.SynthV {
         [JsonProperty("acoustic")] public string? Acoustic { get; set; }
         [JsonProperty("vocoder")]  public string? Vocoder  { get; set; }
         [JsonProperty("f0")]       public string? F0       { get; set; }
+
+        /// <summary>True for shared-model utility installers (e.g. Refresh-installer*.sfpk) that carry base DNNI models without a playable voice.</summary>
+        [JsonProperty("is_shared_bundle", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool IsSharedModelBundle { get; set; }
+
+        [JsonIgnore]
+        public bool IsSharedModelUtility => IsSharedModelBundle ||
+            (string.Equals(Format, "sfpk", StringComparison.OrdinalIgnoreCase) &&
+             string.Equals(Name, "Refresh", StringComparison.OrdinalIgnoreCase) &&
+             !(Styles?.Any(style => string.Equals(style.Name, "(base)", StringComparison.OrdinalIgnoreCase)) ?? false));
 
         [JsonIgnore]
         public bool HasDirectModelDocument =>

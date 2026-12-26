@@ -1,0 +1,315 @@
+diff --git a/src/synthesis/AcousticFeatures.cpp b/src/synthesis/AcousticFeatures.cpp
+index 32dbf86..ddc7d5b 100644
+--- a/src/synthesis/AcousticFeatures.cpp
++++ b/src/synthesis/AcousticFeatures.cpp
+@@ -134,19 +134,32 @@ juce::Result AcousticFeatures::findLanguageIndex(std::string_view language, std:
+     {
+         return juce::Result::fail("An explicit acoustic phoneme language is required.");
+     }
+-    std::size_t found = phoneSets.size();
+-    for (std::size_t candidate = 0; candidate < phoneSets.size(); ++candidate)
++    auto matchLanguage = [&](std::string_view needle) -> std::size_t
+     {
+-        if (phoneSets[candidate].name.find(language) != std::string::npos)
++        std::size_t matched = phoneSets.size();
++        for (std::size_t candidate = 0; candidate < phoneSets.size(); ++candidate)
+         {
+-            if (found != phoneSets.size())
++            if (phoneSets[candidate].name.find(needle) != std::string::npos)
+             {
+-                return juce::Result::fail("Acoustic phoneme language matches more than one phone set.");
++                if (matched != phoneSets.size()) return phoneSets.size() + 1;
++                matched = candidate;
+             }
+-            found = candidate;
+         }
++        return matched;
++    };
++    std::size_t found = matchLanguage(language);
++    if (found == phoneSets.size() + 1)
++    {
++        return juce::Result::fail("Acoustic phoneme language matches more than one phone set.");
+     }
+     if (found == phoneSets.size())
++    {
++        if (language == "portuguese") found = matchLanguage("spanish");
++        else if (language == "korean") found = matchLanguage("japanese");
++        else if (language == "cantonese") found = matchLanguage("mandarin");
++        if (found >= phoneSets.size() && phoneSets.size() == 1) found = 0;
++    }
++    if (found >= phoneSets.size())
+     {
+         return juce::Result::fail("Unknown acoustic phoneme language: " + juce::String::fromUTF8(language.data(), static_cast<int>(language.size())));
+     }
+diff --git a/src/synthesis/PhoneSet.cpp b/src/synthesis/PhoneSet.cpp
+index 63c9b19..92d5d00 100644
+--- a/src/synthesis/PhoneSet.cpp
++++ b/src/synthesis/PhoneSet.cpp
+@@ -110,13 +110,35 @@ bool resolvePhone(const PhoneSet& language, const PhoneSet& unified, std::string
+         mapped = language.unifiedSymbols[index];
+         category = language.categories[index];
+     }
+-    else if (symbol == "sil" || symbol == "pau")
++    else if (symbol == "sil" || symbol == "pau" || symbol == "SP")
+     {
+         // 部分西班牙语表没有休止符；使用同一模型的统一静音符号，保留语言嵌入。
+-        mapped = symbol;
++        mapped = symbol == "SP" ? std::string_view("sil") : symbol;
+         category = "silence";
+     }
+-    else return false;
++    else if (symbol == "br" || symbol == "AP")
++    {
++        const auto breath = std::find(unified.symbols.begin(), unified.symbols.end(), "br");
++        if (breath != unified.symbols.end())
++        {
++            targetIndex = static_cast<std::size_t>(breath - unified.symbols.begin());
++            category = targetIndex < unified.categories.size() ? std::string_view(unified.categories[targetIndex]) : std::string_view("silence");
++            return true;
++        }
++        mapped = "sil";
++        category = "silence";
++    }
++    else
++    {
++        const auto direct = std::find(unified.symbols.begin(), unified.symbols.end(), symbol);
++        if (direct != unified.symbols.end())
++        {
++            targetIndex = static_cast<std::size_t>(direct - unified.symbols.begin());
++            category = targetIndex < unified.categories.size() ? std::string_view(unified.categories[targetIndex]) : std::string_view("vowel");
++            return true;
++        }
++        return false;
++    }
+     const auto target = std::find(unified.symbols.begin(), unified.symbols.end(), mapped);
+     if (target == unified.symbols.end()) return false;
+     targetIndex = static_cast<std::size_t>(target - unified.symbols.begin());
+diff --git a/src/synthesis/PhonemeTiming.cpp b/src/synthesis/PhonemeTiming.cpp
+index 0c1a54f..bafccf0 100644
+--- a/src/synthesis/PhonemeTiming.cpp
++++ b/src/synthesis/PhonemeTiming.cpp
+@@ -299,19 +299,32 @@ juce::Result PhonemeTiming::predict(std::span<const TimingSyllable> syllables, s
+         {
+             return failure("an explicit phoneme language is required.");
+         }
+-        std::size_t languageIndex = phoneSets.size();
+-        for (std::size_t index = 0; index < phoneSets.size(); ++index)
++        auto matchLanguage = [&](std::string_view needle) -> std::size_t
+         {
+-            if (phoneSets[index].name.find(syllable.language) != std::string::npos)
++            std::size_t matched = phoneSets.size();
++            for (std::size_t index = 0; index < phoneSets.size(); ++index)
+             {
+-                if (languageIndex != phoneSets.size())
++                if (phoneSets[index].name.find(needle) != std::string::npos)
+                 {
+-                    return failure("the language matches more than one phone set.");
++                    if (matched != phoneSets.size()) return phoneSets.size() + 1;
++                    matched = index;
+                 }
+-                languageIndex = index;
+             }
++            return matched;
++        };
++        std::size_t languageIndex = matchLanguage(syllable.language);
++        if (languageIndex == phoneSets.size() + 1)
++        {
++            return failure("the language matches more than one phone set.");
+         }
+         if (languageIndex == phoneSets.size())
++        {
++            if (syllable.language == "portuguese") languageIndex = matchLanguage("spanish");
++            else if (syllable.language == "korean") languageIndex = matchLanguage("japanese");
++            else if (syllable.language == "cantonese") languageIndex = matchLanguage("mandarin");
++            if (languageIndex >= phoneSets.size() && phoneSets.size() == 1) languageIndex = 0;
++        }
++        if (languageIndex >= phoneSets.size())
+         {
+             return failure("unknown phoneme language: " + juce::String::fromUTF8(syllable.language.c_str()));
+         }
+diff --git a/src/synthesis/VoiceDatabase.cpp b/src/synthesis/VoiceDatabase.cpp
+index 50bcd9d..50fb274 100644
+--- a/src/synthesis/VoiceDatabase.cpp
++++ b/src/synthesis/VoiceDatabase.cpp
+@@ -206,34 +206,120 @@ juce::Result VoiceDatabase::openDocument(const juce::File& source)
+ 
+ juce::File VoiceDatabase::locateModel(const juce::File& source, const juce::String& field, const juce::String& hash) const
+ {
++    auto tryRoot = [&](const juce::File& root) -> juce::File
++    {
++        if (!root.isDirectory()) return {};
++        const auto directField = findModelFile(root.getChildFile(field), hash);
++        if (directField.existsAsFile()) return directField;
++        const char* alias = field == "acoustic" ? "base" : field == "vocoder" ? "sing" : field == "duration" ? "timing" : nullptr;
++        if (alias != nullptr)
++        {
++            const auto aliased = findModelFile(root.getChildFile(alias), hash);
++            if (aliased.existsAsFile()) return aliased;
++        }
++        const auto flat = findModelFile(root, hash);
++        if (flat.existsAsFile()) return flat;
++        for (const auto& directory : root.findChildFiles(juce::File::findDirectories, false))
++        {
++            const auto sibling = findModelFile(directory, hash);
++            if (sibling.existsAsFile()) return sibling;
++        }
++        return {};
++    };
++
+     if (modelDirectory != juce::File())
+     {
+-        return findModelFile(modelDirectory.getChildFile(field), hash);
++        if (const auto found = tryRoot(modelDirectory); found.existsAsFile()) return found;
+     }
+     if (const auto override = juce::SystemStats::getEnvironmentVariable("OPENSVMODELS", {}); override.isNotEmpty())
+     {
+-        const auto candidate = findModelFile(juce::File(override).getChildFile(field), hash);
+-        if (candidate.existsAsFile())
+-        {
+-            return candidate;
+-        }
++        if (const auto found = tryRoot(juce::File(override)); found.existsAsFile()) return found;
+     }
+-    // source is <root>/databases/<voice>/info.<version>.nofs
+-    const auto models = source.getParentDirectory().getParentDirectory().getParentDirectory().getChildFile("models");
+-    const auto expected = findModelFile(models.getChildFile(field), hash);
+-    if (expected.existsAsFile())
++    auto cursor = source.getParentDirectory();
++    for (int depth = 0; depth < 4 && cursor.isDirectory(); ++depth)
+     {
+-        return expected;
++        if (const auto found = tryRoot(cursor.getChildFile("models")); found.existsAsFile()) return found;
++        const auto parent = cursor.getParentDirectory();
++        if (parent == cursor) break;
++        cursor = parent;
+     }
+-    for (const auto& directory : models.findChildFiles(juce::File::findDirectories, false))
+-    {
+-        const auto sibling = findModelFile(directory, hash);
+-        if (sibling.existsAsFile())
++
++    // Universal nhv vocoder fallback: when a Flat 1.4 / SV2-compatible voicebank references
++    // a speaker-independent 72-channel nhv vocoder hash not bundled locally (e.g. b0dbc93a...,
++    // 3f649ae6..., 4f4bf0c0..., 92e5ef5b...), resolve an installed compatible nhv vocoder
++    // from the shared models/vocoder/ pool so neural synthesis succeeds cleanly.
++    if (field == "vocoder")
++    {
++        bool preferSv1Vocoder = false;
++        for (const auto& existing : entries)
+         {
+-            return sibling;
++            if (existing.name == "2c233d8e9b19f1f4dc0276ba3a5542c1"
++                || existing.name == "ca6345d21bfd023c1b15203883a431a8")
++            {
++                preferSv1Vocoder = true;
++                break;
++            }
++        }
++        const std::array<const char*, 6> sv1Order = {
++            "35222088c37134c7629d6873c0386d8d",
++            "2a73920b4208f2d5ba53bced8a528a14",
++            "1a83aa71cb09e94bb8171a4f34d22cac",
++            "76d1e71c936b82714d0ead9628903355",
++            "17986ef733438e14ea53bc8935c430dc",
++            "7b4aa17d01c0059d0fc2345dc2fc66b2",
++        };
++        const std::array<const char*, 6> sv2Order = {
++            "2a73920b4208f2d5ba53bced8a528a14",
++            "35222088c37134c7629d6873c0386d8d",
++            "1a83aa71cb09e94bb8171a4f34d22cac",
++            "76d1e71c936b82714d0ead9628903355",
++            "17986ef733438e14ea53bc8935c430dc",
++            "7b4aa17d01c0059d0fc2345dc2fc66b2",
++        };
++        const auto& preferred = preferSv1Vocoder ? sv1Order : sv2Order;
++        auto tryFallbackVocoder = [&](const juce::File& root) -> juce::File
++        {
++            if (!root.isDirectory()) return {};
++            for (const char* candidateHash : preferred)
++            {
++                const auto direct = findModelFile(root.getChildFile("vocoder"), candidateHash);
++                if (direct.existsAsFile()) return direct;
++                const auto sing = findModelFile(root.getChildFile("sing"), candidateHash);
++                if (sing.existsAsFile()) return sing;
++                const auto flat = findModelFile(root, candidateHash);
++                if (flat.existsAsFile()) return flat;
++            }
++            for (const char* sub : {"vocoder", "sing"})
++            {
++                const auto subDir = root.getChildFile(sub);
++                if (!subDir.isDirectory()) continue;
++                const auto files = subDir.findChildFiles(juce::File::findFiles, false, "*.dnni");
++                if (!files.isEmpty()) return files.getFirst();
++            }
++            return {};
++        };
++
++        if (modelDirectory != juce::File())
++        {
++            if (const auto found = tryFallbackVocoder(modelDirectory); found.existsAsFile()) return found;
++        }
++        if (const auto override = juce::SystemStats::getEnvironmentVariable("OPENSVMODELS", {}); override.isNotEmpty())
++        {
++            if (const auto found = tryFallbackVocoder(juce::File(override)); found.existsAsFile()) return found;
++        }
++        auto fallbackCursor = source.getParentDirectory();
++        for (int depth = 0; depth < 4 && fallbackCursor.isDirectory(); ++depth)
++        {
++            if (const auto found = tryFallbackVocoder(fallbackCursor.getChildFile("models")); found.existsAsFile()) return found;
++            const auto parent = fallbackCursor.getParentDirectory();
++            if (parent == fallbackCursor) break;
++            fallbackCursor = parent;
+         }
+     }
+-    return expected;
++
++    return modelDirectory != juce::File()
++        ? findModelFile(modelDirectory.getChildFile(field), hash)
++        : findModelFile(source.getParentDirectory().getChildFile("models").getChildFile(field), hash);
+ }
+ 
+ juce::Result VoiceDatabase::openContainer(const juce::File& source, std::unique_ptr<juce::FileInputStream> candidate)
+@@ -483,11 +569,27 @@ juce::Result VoiceDatabase::readMetadata()
+     const auto version = metadata.properties[".version"];
+     if (version.isNotEmpty())
+     {
+-        if (!version.containsOnly("0123456789") || version.length() > 9)
++        if (version.containsOnly("0123456789") && version.length() <= 9)
+         {
+-            return invalid("invalid database version metadata");
++            metadata.version = version.getIntValue();
++        }
++        else
++        {
++            juce::String digits;
++            for (const auto ch : version)
++            {
++                if (ch >= '0' && ch <= '9')
++                {
++                    digits << ch;
++                    if (digits.length() >= 9) break;
++                }
++                else if (digits.isNotEmpty())
++                {
++                    break;
++                }
++            }
++            metadata.version = digits.isNotEmpty() ? digits.getIntValue() : -1;
+         }
+-        metadata.version = version.getIntValue();
+     }
+     return juce::Result::ok();
+ }
+diff --git a/src/synthesis/VoiceEmbeddings.cpp b/src/synthesis/VoiceEmbeddings.cpp
+index e5bb500..55d2a0f 100644
+--- a/src/synthesis/VoiceEmbeddings.cpp
++++ b/src/synthesis/VoiceEmbeddings.cpp
+@@ -56,8 +56,6 @@ juce::Result VoiceEmbeddings::load(const juce::var& document)
+             if (!target->empty()) return juce::Result::fail("Duplicate NOFS speaker/default embedding");
+             if (const auto result = decode(style["data"], 32, name.toRawUTF8(), *target); result.failed()) return result;
+         }
+-        if (candidate.acousticSpeaker.empty() != candidate.acousticStyle.empty())
+-            return juce::Result::fail("NOFS must provide both (base) and (default) embeddings");
+     }
+     if (document.hasProperty("f0_style")) {
+         if (const auto result = decode(document["f0_style"], 32, "f0_style", candidate.pitchSpeaker); result.failed()) return result;

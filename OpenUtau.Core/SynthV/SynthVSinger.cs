@@ -10,7 +10,7 @@ using Serilog;
 
 namespace OpenUtau.Core.SynthV {
 
-    public class SynthVSinger : USinger {
+    public class SynthVSinger : USinger, IDisposable {
         // ── identity ──────────────────────────────────────────────────────────
 
         public override string Id            => voiceDir;
@@ -75,6 +75,10 @@ namespace OpenUtau.Core.SynthV {
                     "japanese" => typeof(SynthVJaPhonemizer).FullName!,
                     "mandarin" => typeof(SynthVZhPhonemizer).FullName!,
                     "english" => typeof(SynthVEnPhonemizer).FullName!,
+                    "cantonese" => typeof(SynthVYuePhonemizer).FullName!,
+                    "spanish" => typeof(SynthVEsPhonemizer).FullName!,
+                    "korean" => typeof(SynthVKoPhonemizer).FullName!,
+                    "portuguese" => typeof(SynthVPtPhonemizer).FullName!,
                     _ => typeof(SynthVAutoPhonemizer).FullName!,
                 };
             }
@@ -108,7 +112,9 @@ namespace OpenUtau.Core.SynthV {
 
             try {
                 if (!File.Exists(manifestPath) && !File.Exists(openSvPath)
-                    && (!string.IsNullOrEmpty(nofsPath) || File.Exists(Path.Combine(voiceDir, "config.json")))) {
+                    && (!string.IsNullOrEmpty(nofsPath)
+                        || File.Exists(Path.Combine(voiceDir, "config.json"))
+                        || SynthVLayoutBridge.HasVersionedSv2Subdir(voiceDir))) {
                     SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
                 }
 
@@ -126,6 +132,7 @@ namespace OpenUtau.Core.SynthV {
                 }
 
                 if (voice != null) {
+                    NormalizeVocalModes(voice);
                     if (string.IsNullOrWhiteSpace(voice.Name) || voice.Name == "Unknown") {
                         voice.Name = Path.GetFileName(voiceDir);
                     }
@@ -159,7 +166,9 @@ namespace OpenUtau.Core.SynthV {
 
             try {
                 if (!File.Exists(manifestPath) && !File.Exists(openSvPath)
-                    && (!string.IsNullOrEmpty(nofsPath) || File.Exists(Path.Combine(voiceDir, "config.json")))) {
+                    && (!string.IsNullOrEmpty(nofsPath)
+                        || File.Exists(Path.Combine(voiceDir, "config.json"))
+                        || SynthVLayoutBridge.HasVersionedSv2Subdir(voiceDir))) {
                     SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
                 }
 
@@ -183,11 +192,20 @@ namespace OpenUtau.Core.SynthV {
                     return;
                 }
 
+                NormalizeVocalModes(voice);
                 if (string.IsNullOrWhiteSpace(voice.Name) || voice.Name == "Unknown") {
                     voice.Name = Path.GetFileName(voiceDir);
                 }
 
                 bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
+                if (bankFormat == SynthVBankFormat.SynthV2ResourceArchive
+                    && (voice.Styles == null || voice.Styles.Count == 0)
+                    && RynthVNative.IsAvailable) {
+                    var embeddedModes = RynthVNative.ListVocalModes(this);
+                    if (embeddedModes.Count > 0) {
+                        voice.Styles = embeddedModes.Select(name => new SynthVStyle { Name = name }).ToList();
+                    }
+                }
                 ValidateFormat(voiceDir, voice, bankFormat);
 
                 TryLoadAvatar();
@@ -197,6 +215,10 @@ namespace OpenUtau.Core.SynthV {
                 Log.Error(e, "SynthVSinger: failed to load {VoiceDir}", voiceDir);
                 errors.Add(e.Message);
             }
+        }
+
+        public void Dispose() {
+            FreeMemory();
         }
 
         public override void FreeMemory() {
@@ -246,7 +268,8 @@ namespace OpenUtau.Core.SynthV {
 
         private void ValidateFormat(string dir, SynthVVoice manifest, SynthVBankFormat format) {
             switch (format) {
-                case SynthVBankFormat.SynthV1Container: {
+                case SynthVBankFormat.SynthV1Container:
+                case SynthVBankFormat.SynthV1Standard: {
                     string containerFile = !string.IsNullOrWhiteSpace(manifest.Container) ? manifest.Container! : "voice.nofs";
                     if (!File.Exists(Path.Combine(dir, containerFile))) {
                         errors.Add($"SynthV 1 container not found: {containerFile}");
@@ -277,6 +300,21 @@ namespace OpenUtau.Core.SynthV {
                     }
                     break;
                 }
+                case SynthVBankFormat.SynthV2ResourceArchive: {
+                    if (manifest.ResourceModels == null || manifest.ResourceModels.Count == 0) {
+                        errors.Add("SynthV 2 resource package has no DNNI models");
+                    } else {
+                        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)) + Path.DirectorySeparatorChar;
+                        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                        foreach (string relative in manifest.ResourceModels) {
+                            string path = Path.GetFullPath(Path.Combine(dir, relative));
+                            if (!path.StartsWith(root, comparison) || !File.Exists(path)) {
+                                errors.Add($"SynthV 2 resource model missing: {Path.GetFileName(relative)}");
+                            }
+                        }
+                    }
+                    break;
+                }
                 default:
                     errors.Add("Unrecognized SynthV voicebank layout");
                     break;
@@ -286,9 +324,11 @@ namespace OpenUtau.Core.SynthV {
         private string BuildOtherInfo() {
             string formatLabel = bankFormat switch {
                 SynthVBankFormat.SynthV1Container => "Synthesizer V (SV1 / NOFS)",
+                SynthVBankFormat.SynthV1Standard => "Synthesizer V 1 Standard (R2Std / LLSM)",
                 SynthVBankFormat.SynthVFlat => "Synthesizer V Flat (SFPK / OpenSV)",
                 SynthVBankFormat.SynthV2ModelFiles => "Synthesizer V 2 (Model Manifest)",
                 SynthVBankFormat.SynthV2Document => "Synthesizer V 2 (OpenSV Document)",
+                SynthVBankFormat.SynthV2ResourceArchive => "Synthesizer V 2 (DNNI v3 resources)",
                 _ => "Synthesizer V",
             };
             var parts = new List<string> { $"Format: {formatLabel}", $"Language: {DefaultLanguage}" };
@@ -304,12 +344,55 @@ namespace OpenUtau.Core.SynthV {
                     parts.Add($"Vocal Modes: {string.Join(", ", visibleStyles)}");
                 }
             }
-            if (SynthVLayoutBridge.AreRequiredModelsAvailable(voiceDir, voice, out var missingRoles)) {
-                parts.Add("Engine: OpenSV+ Neural Ready");
+            if (bankFormat == SynthVBankFormat.SynthV2ResourceArchive) {
+                var versions = voice?.ResourceModels?.Select(path => path.Split('/')[0]).Distinct(StringComparer.Ordinal);
+                if (versions != null) parts.Add($"Imported model versions: {string.Join(", ", versions)}");
+                parts.Add(RynthVNative.IsAvailable
+                    ? "Engine: RynthVX DNNI v3. Requires a compatible shared duration model."
+                    : "Engine: DNNI v3 inference unavailable on this device.");
+                return string.Join("\n", parts);
+            }
+            if (bankFormat == SynthVBankFormat.SynthV1Standard) {
+                parts.Add(RynthVNative.IsAvailable && RynthVNative.HasR2StdResources(out _, out _)
+                    ? "Engine: RynthVX R2 Standard (LLSM) Ready."
+                    : "Engine: RynthVX R2 Standard requires shared clf-data and f0.dnni resources.");
+                return string.Join("\n", parts);
+            }
+            if (SynthVLayoutBridge.AreRequiredModelsAvailable(voiceDir, voice, out var missingRoles, out bool usesReplacementVocoder)) {
+                string vocoderId = string.IsNullOrWhiteSpace(voice?.Vocoder) ? string.Empty : $" ({voice.Vocoder})";
+                parts.Add(usesReplacementVocoder
+                    ? $"Engine: OpenSV+ Neural unavailable. Install the matching original vocoder{vocoderId}."
+                    : "Engine: OpenSV+ Neural Ready");
             } else {
-                parts.Add($"Engine: Embedded Singing Fallback (missing shared .dnni: {string.Join(", ", missingRoles)})");
+                if (usesReplacementVocoder && !missingRoles.Contains("vocoder")) missingRoles.Add("vocoder");
+                var missingModels = missingRoles.Select(role => {
+                    string? id = role switch {
+                        "duration" => voice?.Duration,
+                        "acoustic" => voice?.Acoustic,
+                        "vocoder" => voice?.Vocoder,
+                        "f0" => voice?.F0,
+                        _ => null,
+                    };
+                    return string.IsNullOrWhiteSpace(id) ? role : $"{role} ({id})";
+                });
+                parts.Add($"Engine: OpenSV+ Neural unavailable (missing model: {string.Join(", ", missingModels)}). Install the matching shared model bundle for neural rendering.");
             }
             return string.Join("\n", parts);
+        }
+
+        private static void NormalizeVocalModes(SynthVVoice manifest) {
+            if (manifest.Styles == null) manifest.Styles = new List<SynthVStyle>();
+            if (manifest.Styles.Count > 0 || manifest.VocalModes == null || manifest.VocalModes.Count == 0) return;
+            foreach (var item in manifest.VocalModes) {
+                if (item.Type == Newtonsoft.Json.Linq.JTokenType.String && (string?)item is { Length: > 0 } name) {
+                    manifest.Styles.Add(new SynthVStyle { Name = name });
+                } else if (item is Newtonsoft.Json.Linq.JObject obj && (string?)obj["name"] is { Length: > 0 } objName) {
+                    manifest.Styles.Add(new SynthVStyle {
+                        Name = objName,
+                        Data = (string?)obj["data"] ?? string.Empty,
+                    });
+                }
+            }
         }
 
         public static string NormalizeLanguage(string? language) {
@@ -318,10 +401,10 @@ namespace OpenUtau.Core.SynthV {
                 "ja" or "jp" or "jpn" or "japanese" => "japanese",
                 "en" or "eng" or "english" => "english",
                 "zh" or "zh-cn" or "cmn" or "mandarin" or "chinese" => "mandarin",
-                "yue" or "cantonese" => "cantonese",
+                "yue" or "zh-hk" or "cantonese" => "cantonese",
                 "es" or "spa" or "spanish" => "spanish",
                 "ko" or "kor" or "korean" => "korean",
-                "pt" or "pt-br" or "portuguese" => "spanish",
+                "pt" or "pt-br" or "por" or "portuguese" => "portuguese",
                 _ => string.IsNullOrEmpty(norm) ? "english" : norm,
             };
         }

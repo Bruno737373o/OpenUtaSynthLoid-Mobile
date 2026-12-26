@@ -117,12 +117,12 @@ namespace OpenUtauMobile.Services
 
             // Auto-route direct single-file SynthV / Vocaloid installer packages regardless of chosen entry.
             string sourceExt = Path.GetExtension(source).ToLowerInvariant();
-            if (sourceExt is ".svpk" or ".sfpk" or ".nofs" or ".dnni")
+            if (sourceExt is ".svpk" or ".svpk2" or ".sfpk" or ".nofs" or ".dnni")
             {
                 await StageSynthVPackageAsync(source, stagingRoot, progress, token);
                 return;
             }
-            if (sourceExt is ".ddb" or ".ddi" or ".vvd" or ".vdb" or ".v6" or ".v6db" or ".vvoice" or ".v6voice")
+            if (sourceExt is ".ddb" or ".ddi" or ".vvd" or ".vdb" or ".v4db" or ".v5db" or ".v6" or ".v6db" or ".v7" or ".v7db" or ".vvoice" or ".v6voice" or ".v7voice" or ".vtb2" or ".vbank" or ".vmanifest")
             {
                 await StageVocaloidPackageAsync(source, stagingRoot, progress, token);
                 return;
@@ -198,15 +198,21 @@ namespace OpenUtauMobile.Services
             string bankDir = Path.Combine(stagingRoot, folderName);
             Directory.CreateDirectory(bankDir);
 
-            if (ext == ".svpk")
+            if (ext is ".svpk" or ".svpk2")
             {
                 var manifest = await SynthVLayoutBridge.ExtractSvpkAsync(source, bankDir, progress, token);
-                RenameToManifestFolderIfSafe(stagingRoot, bankDir, manifest.Name);
+                if (!PromoteSharedModelBundleIfApplicable(bankDir, manifest, stagingRoot))
+                {
+                    RenameToManifestFolderIfSafe(stagingRoot, bankDir, manifest.Name);
+                }
             }
             else if (ext == ".sfpk")
             {
                 var manifest = await SynthVLayoutBridge.ExtractSfpkAsync(source, bankDir, progress, token);
-                RenameToManifestFolderIfSafe(stagingRoot, bankDir, manifest.Name);
+                if (!PromoteSharedModelBundleIfApplicable(bankDir, manifest, stagingRoot))
+                {
+                    RenameToManifestFolderIfSafe(stagingRoot, bankDir, manifest.Name);
+                }
             }
             else if (ext == ".nofs")
             {
@@ -238,12 +244,21 @@ namespace OpenUtauMobile.Services
             }
             else if (ext == ".dnni")
             {
-                // Install standalone shared SynthV Flat / SV2 .dnni model into shared Singers/models/{role}/{id}.dnni
+                // Install standalone shared SynthV Flat / SV2 / R2Std .dnni model into shared Singers/models/
                 // (decrypted from Flat AES envelope if needed) instead of creating a broken fake singer folder.
                 Directory.Delete(bankDir, true);
                 string sharedModelsRoot = Path.Combine(stagingRoot, "models");
                 Directory.CreateDirectory(sharedModelsRoot);
-                SynthVLayoutBridge.InstallSharedDnniModel(source, sharedModelsRoot);
+                if (fileName.Equals("f0.dnni", StringComparison.OrdinalIgnoreCase))
+                {
+                    string stdDir = Path.Combine(sharedModelsRoot, "std");
+                    Directory.CreateDirectory(stdDir);
+                    await CopyAsync(source, Path.Combine(stdDir, "f0.dnni"), token);
+                }
+                else
+                {
+                    SynthVLayoutBridge.InstallSharedDnniModel(source, sharedModelsRoot);
+                }
                 progress.Report((70, fileName));
             }
             else
@@ -261,21 +276,51 @@ namespace OpenUtauMobile.Services
         {
             string fileName = Path.GetFileName(source);
             string ext = Path.GetExtension(source).ToLowerInvariant();
-            string folderName = SanitizeFolderName(Path.GetFileNameWithoutExtension(source), "VocaloidBank");
+            string rawName = Path.GetFileNameWithoutExtension(source)
+                .Replace("-installer", "", StringComparison.OrdinalIgnoreCase)
+                .Replace("_installer", "", StringComparison.OrdinalIgnoreCase);
+            string folderName = SanitizeFolderName(rawName, "VocaloidBank");
             string bankDir = Path.Combine(stagingRoot, folderName);
             Directory.CreateDirectory(bankDir);
 
             await CopyAsync(source, Path.Combine(bankDir, fileName), token);
 
-            bool isV6 = ext is ".v6" or ".v6db" or ".vvoice" or ".v6voice" or ".onnx";
+            if (ext is ".ddb" or ".ddi")
+            {
+                // 保留配对的声库数据文件和索引文件；只匹配同目录、同文件名的配对文件。
+                string companionExtension = ext == ".ddb" ? ".ddi" : ".ddb";
+                string sourceDirectory = Path.GetDirectoryName(Path.GetFullPath(source))!;
+                string stem = Path.GetFileNameWithoutExtension(source);
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                string? companion = Directory.EnumerateFiles(sourceDirectory, "*", new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = 0 }).FirstOrDefault(path =>
+                    Path.GetFileNameWithoutExtension(path).Equals(stem, comparison)
+                    && Path.GetExtension(path).Equals(companionExtension, StringComparison.OrdinalIgnoreCase));
+                if (companion != null)
+                {
+                    await CopyAsync(companion, Path.Combine(bankDir, Path.GetFileName(companion)), token);
+                }
+            }
+
+            if (ext == ".vmanifest")
+            {
+                progress.Report((70, fileName));
+                return;
+            }
+
+            bool isV7 = ext is ".v7" or ".v7db" or ".v7voice" or ".vtb2";
+            bool isV6 = ext is ".v5db" or ".v6" or ".v6db" or ".vvoice" or ".v6voice" or ".vbank" or ".onnx";
             var manifest = new JObject
             {
                 ["name"] = folderName,
-                ["engine"] = isV6 ? "vocaloid6" : "vocaloid4",
-                ["vendor"] = isV6 ? "Vocaloid 6" : "Vocaloid 4",
-                ["version"] = isV6 ? "6.0" : "4.0",
+                ["engine"] = isV7 ? "vocaloid7" : (isV6 ? "vocaloid6" : "vocaloid4"),
+                ["vendor"] = isV7 ? "Vocaloid 7" : (isV6 ? "Vocaloid 6" : "Vocaloid 4"),
+                ["version"] = isV7 ? "7.0" : (isV6 ? "6.0" : "4.0"),
                 ["language"] = "ja",
             };
+            if (isV6 || isV7)
+            {
+                manifest["support_languages"] = new JArray("ja", "en", "zh", "ko", "es");
+            }
             File.WriteAllText(
                 Path.Combine(bankDir, "vocaloid.json"),
                 manifest.ToString(Formatting.Indented),
@@ -369,8 +414,13 @@ namespace OpenUtauMobile.Services
                         || fileName.Equals("opensv-voice.json", StringComparison.OrdinalIgnoreCase)
                         || fileName.Equals("package-config", StringComparison.OrdinalIgnoreCase)
                         || fileName.Equals("voice.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("database.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("configs.txt", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith("-phones.txt", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith("-jsm.data", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".sfpk", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".svpk", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".svpk2", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".dnni", StringComparison.OrdinalIgnoreCase))
                     {
                         hasSynthVMarker = true;
@@ -380,13 +430,36 @@ namespace OpenUtauMobile.Services
                         hasConfigJson = true;
                     }
                     else if (fileName.Equals("vocaloid.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("v4voice.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("vocaloid4.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("voice.xml", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("database.xml", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("info.xml", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("v6voice.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("vocaloid6.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("ai_voice.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("ai_config.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("v6config.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("v7voice.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("vocaloid7.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("v7config.json", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("dvqm.dat", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".ddb", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".ddi", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".vvd", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".vdb", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v4db", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v5db", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".vvoice", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v6voice", StringComparison.OrdinalIgnoreCase)
                         || fileName.EndsWith(".v6", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".v6db", StringComparison.OrdinalIgnoreCase))
+                        || fileName.EndsWith(".v6db", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v7", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v7db", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".v7voice", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".vtb2", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".vbank", StringComparison.OrdinalIgnoreCase)
+                        || fileName.EndsWith(".vmanifest", StringComparison.OrdinalIgnoreCase))
                     {
                         hasVocaloidMarker = true;
                     }
@@ -407,20 +480,28 @@ namespace OpenUtauMobile.Services
             IProgress<(double Percent, string Message)> progress,
             CancellationToken token)
         {
-            // Support .zip archives that wrap a .svpk / .sfpk package file inside.
+            // Support .zip archives that wrap a .svpk / .svpk2 / .sfpk package file inside.
             var wrappedPackages = Directory.EnumerateFiles(stagingRoot, "*", SearchOption.AllDirectories)
                 .Where(f => f.EndsWith(".svpk", StringComparison.OrdinalIgnoreCase)
+                    || f.EndsWith(".svpk2", StringComparison.OrdinalIgnoreCase)
                     || f.EndsWith(".sfpk", StringComparison.OrdinalIgnoreCase))
                 .ToList();
             foreach (string pkg in wrappedPackages)
             {
                 token.ThrowIfCancellationRequested();
-                string dir = Path.GetDirectoryName(pkg)!;
+                string dir = wrappedPackages.Count == 1
+                    ? Path.GetDirectoryName(pkg)!
+                    : Path.Combine(stagingRoot, Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(dir);
                 string ext = Path.GetExtension(pkg).ToLowerInvariant();
-                SynthVVoice manifest = ext == ".svpk"
+                SynthVVoice manifest = ext is ".svpk" or ".svpk2"
                     ? await SynthVLayoutBridge.ExtractSvpkAsync(pkg, dir, progress, token)
                     : await SynthVLayoutBridge.ExtractSfpkAsync(pkg, dir, progress, token);
                 File.Delete(pkg);
+                if (PromoteSharedModelBundleIfApplicable(dir, manifest, stagingRoot))
+                {
+                    continue;
+                }
                 string? parent = Path.GetDirectoryName(dir);
                 if (!string.IsNullOrEmpty(parent) && !string.Equals(Path.GetFullPath(dir), Path.GetFullPath(stagingRoot), PathComparison))
                 {
@@ -437,8 +518,42 @@ namespace OpenUtauMobile.Services
                 return n.Equals("voice.json", StringComparison.OrdinalIgnoreCase)
                     || n.Equals("opensv-voice.json", StringComparison.OrdinalIgnoreCase)
                     || n.Equals("config.json", StringComparison.OrdinalIgnoreCase)
+                    || n.Equals("configs.txt", StringComparison.OrdinalIgnoreCase)
+                    || n.Equals("meta.json", StringComparison.OrdinalIgnoreCase)
                     || n.EndsWith(".nofs", StringComparison.OrdinalIgnoreCase);
             });
+            var clfDataFiles = allFiles.Where(f =>
+            {
+                string n = Path.GetFileName(f);
+                return n.EndsWith("-phones.txt", StringComparison.OrdinalIgnoreCase)
+                    || n.EndsWith("-jsm.data", StringComparison.OrdinalIgnoreCase)
+                    || n.EndsWith("-dict.txt", StringComparison.OrdinalIgnoreCase);
+            }).ToList();
+            if (!hasAnyVoiceMarker && clfDataFiles.Count > 0)
+            {
+                string clfDest = Path.Combine(stagingRoot, "models", "clf-data");
+                Directory.CreateDirectory(clfDest);
+                foreach (string src in clfDataFiles)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string dst = Path.Combine(clfDest, Path.GetFileName(src));
+                    File.Copy(src, dst, overwrite: true);
+                }
+                foreach (string dnni in allFiles.Where(f => Path.GetFileName(f).Equals("f0.dnni", StringComparison.OrdinalIgnoreCase)))
+                {
+                    string stdDir = Path.Combine(stagingRoot, "models", "std");
+                    Directory.CreateDirectory(stdDir);
+                    File.Copy(dnni, Path.Combine(stdDir, "f0.dnni"), overwrite: true);
+                }
+                foreach (string dir in Directory.EnumerateDirectories(stagingRoot).ToList())
+                {
+                    if (!Path.GetFileName(dir).Equals("models", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Directory.Delete(dir, true);
+                    }
+                }
+                return;
+            }
             var allDnnis = allFiles.Where(f => f.EndsWith(".dnni", StringComparison.OrdinalIgnoreCase)).ToList();
             if (!hasAnyVoiceMarker && allDnnis.Count > 0)
             {
@@ -447,13 +562,15 @@ namespace OpenUtauMobile.Services
                 foreach (string dnni in allDnnis)
                 {
                     token.ThrowIfCancellationRequested();
-                    try
+                    if (Path.GetFileName(dnni).Equals("f0.dnni", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string stdDir = Path.Combine(sharedModelsRoot, "std");
+                        Directory.CreateDirectory(stdDir);
+                        File.Copy(dnni, Path.Combine(stdDir, "f0.dnni"), overwrite: true);
+                    }
+                    else
                     {
                         SynthVLayoutBridge.InstallSharedDnniModel(dnni, sharedModelsRoot);
-                    }
-                    catch
-                    {
-                        // Skip non-DNNI or corrupted files in mixed archives.
                     }
                 }
                 // Remove extracted wrapper folders outside stagingRoot/models/.
@@ -486,20 +603,40 @@ namespace OpenUtauMobile.Services
             foreach (string dir in Directory.EnumerateDirectories(stagingRoot).ToList())
             {
                 if (Path.GetFileName(dir).Equals("models", StringComparison.OrdinalIgnoreCase)) continue;
-                if (NormalizeSynthVDir(dir)) continue;
+                if (NormalizeSynthVDir(dir, stagingRoot)) continue;
                 foreach (string sub in Directory.EnumerateDirectories(dir).ToList())
                 {
-                    NormalizeSynthVDir(sub);
+                    NormalizeSynthVDir(sub, stagingRoot);
                 }
             }
         }
 
-        private static bool NormalizeSynthVDir(string dir)
+        /// <summary>将共享基础模型包（如 Refresh-installer*.sfpk）中的 .dnni 模型合并到共享 models/{role}/ 目录并移除占位目录。</summary>
+        private static bool PromoteSharedModelBundleIfApplicable(string bankDir, SynthVVoice manifest, string stagingRoot)
+        {
+            if (!manifest.IsSharedModelUtility) return false;
+            string sourceModelsDir = Path.Combine(bankDir, "models");
+            string sharedModelsRoot = Path.Combine(stagingRoot, "models");
+            Directory.CreateDirectory(sharedModelsRoot);
+            if (Directory.Exists(sourceModelsDir))
+            {
+                SynthVLayoutBridge.OrganizeModelsByRole(sourceModelsDir, sharedModelsRoot);
+            }
+            if (Directory.Exists(bankDir)
+                && !string.Equals(Path.GetFullPath(bankDir), Path.GetFullPath(stagingRoot), PathComparison))
+            {
+                Directory.Delete(bankDir, true);
+            }
+            return true;
+        }
+
+        private static bool NormalizeSynthVDir(string dir, string stagingRoot)
         {
             if (!Directory.Exists(dir)) return false;
             bool hadVoiceJson = File.Exists(Path.Combine(dir, "voice.json"));
             var voice = SynthVLayoutBridge.MaterializeUnpackedDirectory(dir);
             if (voice == null) return false;
+            if (PromoteSharedModelBundleIfApplicable(dir, voice, stagingRoot)) return true;
 
             // Remove any accidental empty UTAU marker files so SynthV banks aren't duplicated as UTAU.
             foreach (string spurious in new[] { "character.txt", "character.yaml" })
@@ -528,6 +665,7 @@ namespace OpenUtauMobile.Services
                 // stamp a vocaloid.json so VocaloidBankReader recognizes it deterministically.
                 if (VocaloidBankReader.InspectBankDirectory(dir) != null) continue;
                 var files = Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).ToList();
+                if (files.Any(f => f.EndsWith(".vmanifest", StringComparison.OrdinalIgnoreCase))) continue;
                 bool hasOnnx = files.Any(f => f.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase));
                 bool hasWav = files.Any(f => f.EndsWith(".wav", StringComparison.OrdinalIgnoreCase));
                 if (hasOnnx || hasWav)

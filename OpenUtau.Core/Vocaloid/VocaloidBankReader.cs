@@ -14,6 +14,7 @@ namespace OpenUtau.Core.Vocaloid {
         Vocaloid4,
         Vocaloid6,
         OpenWav,
+        Vocaloid7,
     }
 
     public sealed class VocaloidBankInfo {
@@ -27,24 +28,33 @@ namespace OpenUtau.Core.Vocaloid {
         public IReadOnlyList<string> Speakers { get; init; } = Array.Empty<string>();
         public bool HasOpenWavs { get; init; }
         public bool HasOpenOnnx { get; init; }
+        public bool HasReadableDaisyDb { get; init; }
         public bool LikelyProtected { get; init; }
     }
 
     public static class VocaloidBankReader {
         private static readonly HashSet<string> V4Extensions = new(StringComparer.OrdinalIgnoreCase) {
-            ".ddb", ".ddi", ".vvd", ".vdb",
+            ".ddb", ".ddi", ".vvd", ".vdb", ".v4db",
         };
 
         private static readonly HashSet<string> V6Extensions = new(StringComparer.OrdinalIgnoreCase) {
-            ".v6", ".v6db", ".vvoice", ".v6voice",
+            ".v5db", ".v6", ".v6db", ".vvoice", ".v6voice", ".vbank",
+        };
+
+        private static readonly HashSet<string> V7Extensions = new(StringComparer.OrdinalIgnoreCase) {
+            ".v7", ".v7db", ".v7voice", ".vtb2", ".vmanifest",
         };
 
         private static readonly string[] V4ManifestFiles = {
-            "v4voice.json", "vocaloid4.json", "voice.xml", "database.xml",
+            "v4voice.json", "vocaloid4.json", "voice.xml", "database.xml", "info.xml",
         };
 
         private static readonly string[] V6ManifestFiles = {
-            "v6voice.json", "vocaloid6.json", "ai_voice.json",
+            "v6voice.json", "vocaloid6.json", "ai_voice.json", "ai_config.json", "v6config.json",
+        };
+
+        private static readonly string[] V7ManifestFiles = {
+            "v7voice.json", "vocaloid7.json", "v7config.json",
         };
 
         private static readonly string[] GenericManifestFiles = {
@@ -96,7 +106,8 @@ namespace OpenUtau.Core.Vocaloid {
             if (!leaf.Equals("models", StringComparison.OrdinalIgnoreCase)) return false;
             return !File.Exists(Path.Combine(dir, "vocaloid.json"))
                 && !File.Exists(Path.Combine(dir, "v4voice.json"))
-                && !File.Exists(Path.Combine(dir, "v6voice.json"));
+                && !File.Exists(Path.Combine(dir, "v6voice.json"))
+                && !File.Exists(Path.Combine(dir, "v7voice.json"));
         }
 
         public static VocaloidBankInfo? InspectBankDirectory(string dir) {
@@ -112,6 +123,12 @@ namespace OpenUtau.Core.Vocaloid {
                 if (!Directory.Exists(dir)) return false;
 
                 var rootFiles = Directory.EnumerateFiles(dir).ToList();
+                string? v7Manifest = rootFiles.FirstOrDefault(path => Path.GetExtension(path).Equals(".vmanifest", StringComparison.OrdinalIgnoreCase));
+                if (v7Manifest != null) {
+                    string fullDirectory = Path.GetFullPath(dir);
+                    if (seen.Add(fullDirectory)) results.Add(ReadVocaloid7Metadata(fullDirectory, v7Manifest));
+                    return true;
+                }
                 var rootFileNames = new HashSet<string>(
                     rootFiles.Select(Path.GetFileName).Where(n => !string.IsNullOrEmpty(n))!,
                     StringComparer.OrdinalIgnoreCase);
@@ -120,37 +137,52 @@ namespace OpenUtau.Core.Vocaloid {
                 var allFiles = new List<string>(rootFiles);
                 CollectFilesBounded(dir, allFiles, maxDepth: 3);
 
+                // If a nested subdirectory owns a .vmanifest (e.g. VOCALOID7/VoiceBank/Example/bank.vmanifest),
+                // let ScanDirectory descend to that exact bank directory rather than claiming the parent folder.
+                if (allFiles.Any(f => Path.GetExtension(f).Equals(".vmanifest", StringComparison.OrdinalIgnoreCase))) {
+                    return false;
+                }
+
                 bool hasV4Binary = allFiles.Any(f => V4Extensions.Contains(Path.GetExtension(f)));
                 bool hasV6Binary = allFiles.Any(f => V6Extensions.Contains(Path.GetExtension(f)));
+                bool hasV7Binary = allFiles.Any(f => V7Extensions.Contains(Path.GetExtension(f)));
                 bool hasV4Manifest = V4ManifestFiles.Any(rootFileNames.Contains);
                 bool hasV6Manifest = V6ManifestFiles.Any(rootFileNames.Contains);
+                bool hasV7Manifest = V7ManifestFiles.Any(rootFileNames.Contains);
                 bool hasGenericManifest = GenericManifestFiles.Any(rootFileNames.Contains);
                 bool hasForeignMarker = ForeignBankMarkers.Any(rootFileNames.Contains);
 
                 // If another engine owns this directory and there are no explicit Vocaloid files, skip it.
-                if (hasForeignMarker && !hasV4Binary && !hasV6Binary && !hasV4Manifest && !hasV6Manifest && !hasGenericManifest) {
+                if (hasForeignMarker && !hasV4Binary && !hasV6Binary && !hasV7Binary && !hasV4Manifest && !hasV6Manifest && !hasV7Manifest && !hasGenericManifest) {
                     return false;
                 }
 
                 bool hasV4 = hasV4Binary || hasV4Manifest;
                 bool hasV6 = hasV6Binary || hasV6Manifest;
+                bool hasV7 = hasV7Binary || hasV7Manifest;
 
                 // Parse optional manifest metadata to determine family if vocaloid.json is present.
                 var meta = ReadMetadata(dir, rootFileNames);
-                if (meta.Family == VocaloidBankFamily.Vocaloid6) hasV6 = true;
+                if (meta.Family == VocaloidBankFamily.Vocaloid7) hasV7 = true;
+                else if (meta.Family == VocaloidBankFamily.Vocaloid6) hasV6 = true;
                 else if (meta.Family == VocaloidBankFamily.Vocaloid4) hasV4 = true;
 
-                if (!hasV4 && !hasV6) {
+                if (!hasV4 && !hasV6 && !hasV7) {
                     return false;
                 }
 
                 bool hasWav = allFiles.Any(f => Path.GetExtension(f).Equals(".wav", StringComparison.OrdinalIgnoreCase));
                 bool hasOnnx = allFiles.Any(f => Path.GetExtension(f).Equals(".onnx", StringComparison.OrdinalIgnoreCase));
+                bool hasReadableDaisy = HasReadableDaisyPair(allFiles);
 
-                VocaloidBankFamily family = hasV6 ? VocaloidBankFamily.Vocaloid6 : VocaloidBankFamily.Vocaloid4;
-                bool likelyProtected = family == VocaloidBankFamily.Vocaloid6
-                    ? (!hasOnnx && !hasWav)
-                    : !hasWav;
+                VocaloidBankFamily family = hasV7
+                    ? VocaloidBankFamily.Vocaloid7
+                    : (hasV6 ? VocaloidBankFamily.Vocaloid6 : VocaloidBankFamily.Vocaloid4);
+                bool likelyProtected = family switch {
+                    VocaloidBankFamily.Vocaloid7 => !hasReadableDaisy && !hasWav && !hasOnnx,
+                    VocaloidBankFamily.Vocaloid6 => !hasOnnx && !hasWav,
+                    _ => !hasWav && !hasReadableDaisy,
+                };
 
                 string fullDir = Path.GetFullPath(dir);
                 if (!seen.Add(fullDir)) return true;
@@ -161,21 +193,81 @@ namespace OpenUtau.Core.Vocaloid {
                     Family = family,
                     Vendor = !string.IsNullOrWhiteSpace(meta.Vendor)
                         ? meta.Vendor
-                        : (family == VocaloidBankFamily.Vocaloid6 ? "Vocaloid 6" : "Vocaloid 4"),
+                        : family switch {
+                            VocaloidBankFamily.Vocaloid7 => "Vocaloid 7",
+                            VocaloidBankFamily.Vocaloid6 => "Vocaloid 6",
+                            _ => "Vocaloid 4",
+                        },
                     Version = !string.IsNullOrWhiteSpace(meta.Version)
                         ? meta.Version
-                        : (family == VocaloidBankFamily.Vocaloid6 ? "6.0" : "4.0"),
+                        : family switch {
+                            VocaloidBankFamily.Vocaloid7 => "7.0",
+                            VocaloidBankFamily.Vocaloid6 => "6.0",
+                            _ => "4.0",
+                        },
                     Language = !string.IsNullOrWhiteSpace(meta.Language) ? meta.Language : "ja",
                     SupportedLanguages = meta.SupportedLanguages,
                     Speakers = meta.Speakers,
                     HasOpenWavs = hasWav,
                     HasOpenOnnx = hasOnnx,
+                    HasReadableDaisyDb = hasReadableDaisy,
                     LikelyProtected = likelyProtected,
                 });
                 return true;
             } catch {
                 return false;
             }
+        }
+
+        /// <summary>读取 VOCALOID7 声库名称及 VoiceType 清单，保留原始模型。</summary>
+        private static VocaloidBankInfo ReadVocaloid7Metadata(string directory, string manifestPath) {
+            string bankName = Path.GetFileName(directory);
+            string language = "ja";
+            var voiceTypes = new List<string>();
+            bool inVoiceType = false;
+            foreach (string raw in File.ReadLines(manifestPath, Encoding.UTF8)) {
+                string line = raw.Trim();
+                if (line.Equals("[[VoiceType]]", StringComparison.OrdinalIgnoreCase)) {
+                    inVoiceType = true;
+                    continue;
+                }
+                if (line.Equals("[[/VoiceType]]", StringComparison.OrdinalIgnoreCase)) {
+                    inVoiceType = false;
+                    continue;
+                }
+                int equals = line.IndexOf('=');
+                if (equals <= 0) continue;
+                string key = line[..equals].Trim();
+                string value = line[(equals + 1)..].Trim().Trim('"');
+                if (value.Length == 0) continue;
+                if (key.Equals("BankName", StringComparison.OrdinalIgnoreCase)) bankName = value;
+                if (key.Equals("Language", StringComparison.OrdinalIgnoreCase)
+                    || key.Equals("DefaultLanguage", StringComparison.OrdinalIgnoreCase)) {
+                    language = NormalizeLanguage(value);
+                }
+                if (inVoiceType && key.Equals("VoiceTypeName", StringComparison.OrdinalIgnoreCase)
+                    && !voiceTypes.Contains(value, StringComparer.OrdinalIgnoreCase)) voiceTypes.Add(value);
+            }
+
+            var allFiles = Directory.EnumerateFiles(directory).ToList();
+            CollectFilesBounded(directory, allFiles, maxDepth: 3);
+            bool hasWav = allFiles.Any(f => Path.GetExtension(f).Equals(".wav", StringComparison.OrdinalIgnoreCase));
+            bool hasOnnx = allFiles.Any(f => Path.GetExtension(f).Equals(".onnx", StringComparison.OrdinalIgnoreCase));
+            bool hasReadableDaisy = HasReadableDaisyPair(allFiles);
+
+            return new VocaloidBankInfo {
+                Name = bankName,
+                Directory = directory,
+                Family = VocaloidBankFamily.Vocaloid7,
+                Vendor = "Vocaloid 7",
+                Version = "7.0",
+                Language = language,
+                Speakers = voiceTypes,
+                HasOpenWavs = hasWav,
+                HasOpenOnnx = hasOnnx,
+                HasReadableDaisyDb = hasReadableDaisy,
+                LikelyProtected = !hasReadableDaisy && !hasWav && !hasOnnx,
+            };
         }
 
         private sealed class ParsedMeta {
@@ -191,7 +283,7 @@ namespace OpenUtau.Core.Vocaloid {
         private static ParsedMeta ReadMetadata(string dir, HashSet<string> rootFileNames) {
             var meta = new ParsedMeta();
 
-            foreach (var jsonName in new[] { "v6voice.json", "vocaloid6.json", "ai_voice.json", "v4voice.json", "vocaloid4.json", "vocaloid.json" }) {
+            foreach (var jsonName in new[] { "v7voice.json", "vocaloid7.json", "v7config.json", "v6voice.json", "vocaloid6.json", "ai_voice.json", "ai_config.json", "v6config.json", "v4voice.json", "vocaloid4.json", "vocaloid.json" }) {
                 if (!rootFileNames.Contains(jsonName)) continue;
                 try {
                     var obj = JObject.Parse(File.ReadAllText(Path.Combine(dir, jsonName), Encoding.UTF8));
@@ -201,24 +293,33 @@ namespace OpenUtau.Core.Vocaloid {
                     meta.Language = NormalizeLanguage((string?)obj["language"] ?? (string?)obj["lang"]);
 
                     string engine = ((string?)obj["engine"] ?? (string?)obj["family"] ?? string.Empty).Trim().ToLowerInvariant();
-                    if (engine.Contains('6') || jsonName.Contains('6') || jsonName == "ai_voice.json") {
+                    if (engine.Contains('7') || jsonName.Contains('7')) {
+                        meta.Family = VocaloidBankFamily.Vocaloid7;
+                    } else if (engine.Contains('6') || jsonName.Contains('6') || jsonName.StartsWith("ai_", StringComparison.OrdinalIgnoreCase)) {
                         meta.Family = VocaloidBankFamily.Vocaloid6;
                     } else if (engine.Contains('4') || jsonName.Contains('4')) {
                         meta.Family = VocaloidBankFamily.Vocaloid4;
                     }
 
-                    if (obj["support_languages"] is JArray langs) {
-                        meta.SupportedLanguages = langs
+                    var langArray = obj["support_languages"] as JArray
+                        ?? obj["supported_languages"] as JArray
+                        ?? obj["languages"] as JArray;
+                    if (langArray != null) {
+                        meta.SupportedLanguages = langArray
                             .Select(x => NormalizeLanguage((string?)x))
                             .Where(x => !string.IsNullOrWhiteSpace(x))
                             .Distinct(StringComparer.OrdinalIgnoreCase)
                             .ToList();
                     }
-                    if (obj["speakers"] is JArray speakers) {
-                        meta.Speakers = speakers
-                            .Select(x => (string?)x)
+                    var speakersArray = obj["speakers"] as JArray
+                        ?? obj["vocal_modes"] as JArray
+                        ?? obj["styles"] as JArray;
+                    if (speakersArray != null) {
+                        meta.Speakers = speakersArray
+                            .Select(x => x.Type == JTokenType.Object ? (string?)x["name"] : (string?)x)
                             .Where(x => !string.IsNullOrWhiteSpace(x))
                             .Select(x => x!)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
                             .ToList();
                     }
                     return meta;
@@ -227,7 +328,7 @@ namespace OpenUtau.Core.Vocaloid {
                 }
             }
 
-            foreach (var xmlName in new[] { "voice.xml", "database.xml" }) {
+            foreach (var xmlName in new[] { "voice.xml", "database.xml", "info.xml" }) {
                 if (!rootFileNames.Contains(xmlName)) continue;
                 try {
                     var doc = XDocument.Load(Path.Combine(dir, xmlName));
@@ -254,12 +355,44 @@ namespace OpenUtau.Core.Vocaloid {
             return norm switch {
                 "jp" or "jpn" or "ja" or "japanese" => "ja",
                 "en" or "eng" or "english" => "en",
-                "zh" or "zh-cn" or "cmn" or "mandarin" or "chinese" => "zh",
-                "ko" or "kor" or "korean" => "ko",
-                "es" or "spa" or "spanish" => "es",
+                "zh" or "cn" or "zh-cn" or "cmn" or "mandarin" or "chinese" => "zh",
+                "ko" or "kr" or "kor" or "korean" => "ko",
+                "es" or "sp" or "spa" or "spanish" => "es",
                 "pt" or "pt-br" or "portuguese" => "pt",
                 _ => string.IsNullOrEmpty(norm) ? "ja" : norm,
             };
+        }
+
+        private static bool HasReadableDaisyPair(List<string> allFiles) {
+            var ddiFiles = allFiles.Where(f => Path.GetExtension(f).Equals(".ddi", StringComparison.OrdinalIgnoreCase)).ToList();
+            var ddbFiles = allFiles.Where(f => Path.GetExtension(f).Equals(".ddb", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (ddiFiles.Count == 0 || ddbFiles.Count == 0) return false;
+            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (string ddi in ddiFiles) {
+                string stem = Path.GetFileNameWithoutExtension(ddi);
+                string? ddb = ddbFiles.FirstOrDefault(f => Path.GetFileNameWithoutExtension(f).Equals(stem, cmp));
+                if (ddb == null) continue;
+                try {
+                    byte[] ddiHead = new byte[64];
+                    using (var fs = File.OpenRead(ddi)) {
+                        int n = fs.Read(ddiHead, 0, ddiHead.Length);
+                        if (n < 28) continue;
+                    }
+                    string ddiTag = Encoding.ASCII.GetString(ddiHead, 8, Math.Min(48, ddiHead.Length - 8));
+                    if (!ddiTag.Contains("PHDC", StringComparison.Ordinal) && !ddiTag.Contains("ARR ", StringComparison.Ordinal)) continue;
+
+                    byte[] ddbHead = new byte[16];
+                    using (var fs = File.OpenRead(ddb)) {
+                        int n = fs.Read(ddbHead, 0, ddbHead.Length);
+                        if (n < 8) continue;
+                    }
+                    string ddbTag = Encoding.ASCII.GetString(ddbHead, 0, 4);
+                    if (ddbTag is "FRM2" or "SND ") return true;
+                } catch {
+                    // Ignore unreadable candidate pair.
+                }
+            }
+            return false;
         }
 
         private static void CollectFilesBounded(string dir, List<string> acc, int maxDepth) {

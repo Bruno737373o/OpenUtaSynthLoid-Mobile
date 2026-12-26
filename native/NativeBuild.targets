@@ -68,6 +68,16 @@
                 <LibraryFile Condition="'$(_NativePlatform)' == 'osx'">libopum_game.dylib</LibraryFile>
                 <Sources>@(_NativeCommonSource);@(_GameSource)</Sources>
             </_NativeBuild>
+            <!-- Build libopensv_native from vendor/opensv-plus when OpenSV source is present and no prebuilt Android lib is bundled for the target ABI. -->
+            <_OpenSvSource Include="$(_NativeRoot)opensv/CMakeLists.txt;$(_NativeRoot)../vendor/opensv-plus/CMakeLists.txt;$(_NativeRoot)../vendor/opensv-plus/src/**/*;$(_NativeRoot)../vendor/opensv-plus/include/**/*" />
+            <_NativeBuild Include="@(_NativeRuntime)"
+                          Condition="('$(_NativeDesktop)' == 'true' or '$(_NativePlatform)' == 'android') and Exists('$(_NativeRoot)../vendor/opensv-plus/CMakeLists.txt') and ('$(_NativePlatform)' != 'android' or !Exists('$(_NativeRoot)../OpenUtauMobile.Android/libs/%(_NativeRuntime.Abi)/libopensv_native.so') or '$(BuildOpenSvFromSource)' == 'true')">
+                <Library>opensv</Library>
+                <LibraryFile>libopensv_native.so</LibraryFile>
+                <LibraryFile Condition="'$(_NativePlatform)' == 'windows'">opensv_native.dll</LibraryFile>
+                <LibraryFile Condition="'$(_NativePlatform)' == 'osx'">libopensv_native.dylib</LibraryFile>
+                <Sources>@(_OpenSvSource)</Sources>
+            </_NativeBuild>
             <_NativeBuild Update="@(_NativeBuild)">
                 <OutputDirectory>$(_NativeRoot)../artifacts/native/%(_NativeBuild.Identity)</OutputDirectory>
                 <InputFile>$(_NativeRoot)../artifacts/native/%(_NativeBuild.Identity)/%(_NativeBuild.Library).inputs</InputFile>
@@ -82,7 +92,7 @@
     </Target>
     <!-- 原生成功记录位于共享 artifacts，SDK 的 bin/obj 清理不会处理它们。 -->
     <Target Name="CleanNativeLibraries" AfterTargets="CoreClean" DependsOnTargets="SelectNativeRuntimes">
-        <Delete Files="@(_NativeRuntime->'$(_NativeRoot)../artifacts/native/%(Identity)/worldline.stamp');@(_NativeRuntime->'$(_NativeRoot)../artifacts/native/%(Identity)/game.stamp')" />
+        <Delete Files="@(_NativeRuntime->'$(_NativeRoot)../artifacts/native/%(Identity)/worldline.stamp');@(_NativeRuntime->'$(_NativeRoot)../artifacts/native/%(Identity)/game.stamp');@(_NativeRuntime->'$(_NativeRoot)../artifacts/native/%(Identity)/opensv.stamp')" />
     </Target>
     <Target Name="BuildNativeLibraries" DependsOnTargets="PrepareNativeBuild"
             Inputs="%(_NativeBuild.Sources);%(_NativeBuild.InputFile)" Outputs="%(_NativeBuild.Stamp)"
