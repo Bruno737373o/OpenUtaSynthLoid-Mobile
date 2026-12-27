@@ -25,6 +25,7 @@
     <ItemGroup>
         <AndroidResource Include="Resources\drawable\Icon.png"/>
         <AndroidAsset Include="..\licenses\RynthVX.MIT.txt" Link="Assets\licenses\RynthVX.MIT.txt" />
+        <AndroidAsset Include="..\native\vocaloid\openv6\LICENSE.txt" Link="Assets\licenses\OpenV6.MIT.txt" />
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="Avalonia.Android" Version="$(AvaloniaVersion)"/>

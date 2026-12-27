@@ -71,7 +71,7 @@ namespace OpenUtau.Core.Vocaloid {
                 }
 
                 singer.EnsureLoaded();
-                if (!singer.Loaded) {
+                if (!singer.Loaded || singer.BankInfo.TrainV6Diagnostic != null) {
                     Log.Warning("VocaloidRenderer: singer {Name} not loaded", singer.Name);
                     result.samples = new float[sampleCount];
                     return result;

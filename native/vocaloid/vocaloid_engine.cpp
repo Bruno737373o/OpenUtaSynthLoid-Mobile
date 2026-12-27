@@ -21,6 +21,13 @@
 #define VOCALOID_FAMILY 4
 #endif
 
+#if VOCALOID_FAMILY == 6
+#include "openv6/local_voice.hpp"
+#include "openv6/voice_package.hpp"
+#include "openv6/util.hpp"
+#include "openv6/phonemizer.hpp"
+#endif
+
 #if defined(_WIN32)
 #define V_EXPORT extern "C" __declspec(dllexport)
 #else
@@ -342,6 +349,10 @@ struct VoiceHandle {
     uint32_t voice_seed = 0;
     std::unordered_map<std::string, std::shared_ptr<const WavSample>> wav_samples;
     std::unique_ptr<DaisyDatabase> daisy;
+#if VOCALOID_FAMILY == 6
+    std::unique_ptr<openv6::V6LocalVoice> trainv6;
+    int trainv6_language = 0;
+#endif
 };
 
 uint32_t fnv1a(const std::string& text) {
@@ -737,6 +748,7 @@ struct RenderNote {
     double midi_tone = 60.0;
     std::string lyric;
     std::string phoneme;
+    std::string language;
 };
 
 struct RenderScore {
@@ -1212,6 +1224,100 @@ void render_formant_note(const VoiceHandle& h, const RenderNote& note, const Ren
     }
 }
 
+#if VOCALOID_FAMILY == 6
+// 已登记的自定义声库必须明确指定音色与音高行，禁止推测说话人。
+void open_trainv6(VoiceHandle& handle, const fs::path& root) {
+    auto package = openv6::load_voice_package(root.string());
+    auto& registration = package.registration;
+    auto bank = openv6::json::Document::parse(openv6::read_text(root / "bank.json"));
+    auto component = bank->root().get_property("Components\\" + package.config.bank_id);
+    openv6::json::Value index;
+    if (!component.try_get_property("NPIdx", index) || registration.np_idx < 0 || registration.np_idx > 65535)
+        throw openv6::InvalidDataError("Custom TrainV6 bank requires explicit NPIdx (timbre and pitch rows).");
+    auto model_name = [](const std::string& name) {
+        return !name.empty() && name != "." && name != ".." && name.find_first_of("/\\:") == std::string::npos;
+    };
+    if (!model_name(registration.timbre_model) || !model_name(registration.pitch_model))
+        throw openv6::InvalidDataError("Invalid TrainV6 model name.");
+
+    auto local_path = [&](const fs::path& path) {
+        auto actual = fs::canonical(path);
+        auto relative = actual.lexically_relative(root);
+        if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+            throw openv6::InvalidDataError("TrainV6 models must be located inside the imported bank.");
+        return actual;
+    };
+    auto models = local_path(package.model_directory());
+    auto timbre = local_path(models / (registration.timbre_model + ".vtb2"));
+    auto pitch = local_path(models / (registration.pitch_model + ".vpit"));
+    auto timing = models / (registration.timbre_model + ".vtmg");
+    if (!fs::exists(timing)) timing = models / "VOCALOID6.vtmg";
+    timing = local_path(timing);
+    if (!fs::is_regular_file(timbre) || !fs::is_regular_file(pitch) || !fs::is_regular_file(timing))
+        throw openv6::InvalidDataError("TrainV6 requires the registered timbre, pitch and timing model files.");
+
+    handle.trainv6_language = package.config.language_id;
+    handle.trainv6 = std::make_unique<openv6::V6LocalVoice>(models.string(), registration, handle.trainv6_language);
+}
+
+float* render_trainv6(VoiceHandle& handle, const RenderScore& score, size_t total_samples, size_t* out_len) {
+    try {
+        if (score.sample_rate != 44100) throw openv6::InvalidDataError("TrainV6 renders at 44100 Hz.");
+        auto ticks = [](double seconds) { return static_cast<int64_t>(std::llround(seconds * 960.0)); };
+        openv6::V6Score request{};
+        request.tempoBpm = 120;
+        request.languageId = handle.trainv6_language;
+        for (const auto& note : score.notes) {
+            openv6::V6ScoreNote n{};
+            n.startTick = ticks(note.start_sec);
+            n.durationTick = std::max<int64_t>(1, ticks(note.start_sec + note.duration_sec) - n.startTick);
+            n.pitch = static_cast<int>(std::lround(note.midi_tone));
+            n.lyric = note.lyric;
+            n.phonemes = note.phoneme;
+            if (note.language == "ja") n.languageId = 0;
+            else if (note.language == "en") n.languageId = 1;
+            else if (note.language == "zh") n.languageId = 4;
+            else if (!note.language.empty()) throw openv6::InvalidDataError("Unsupported TrainV6 note language: " + note.language);
+            request.notes.push_back(std::move(n));
+        }
+        if (!score.pitch_curve.empty()) {
+            request.pitch.emplace();
+            request.pitchTicks.emplace();
+            for (size_t i = 0; i < score.pitch_curve.size(); ++i) {
+                request.pitch->push_back(static_cast<float>(score.pitch_curve[i] * 100.0));
+                request.pitchTicks->push_back(ticks(i * 0.005));
+            }
+        }
+        if (!score.breathiness.empty()) {
+            openv6::V6Controller air{"S5Air", {}};
+            for (size_t i = 0; i < score.breathiness.size(); ++i) {
+                int value = static_cast<int>(std::lround(std::clamp(score.breathiness[i], -1.0, 1.0) * 100.0));
+                if (air.events.empty() || air.events.back().value != value)
+                    air.events.push_back({ticks(i * 0.005), value});
+            }
+            request.controllers = std::vector<openv6::V6Controller>{std::move(air)};
+        }
+        openv6::validate_score(request, false);
+        openv6::phonemizer::phonemize_score(request, "");
+        auto audio = handle.trainv6->render(request).samples;
+        constexpr size_t preroll = 22050;
+        if (audio.size() <= preroll || audio.size() - preroll < total_samples)
+            throw openv6::InvalidDataError("TrainV6 returned incomplete audio.");
+        auto begin = audio.begin() + preroll;
+        if (!std::all_of(begin, begin + total_samples, [](float value) { return std::isfinite(value); }))
+            throw openv6::InvalidDataError("TrainV6 returned invalid audio samples.");
+        auto* result = static_cast<float*>(std::malloc(total_samples * sizeof(float)));
+        if (!result) throw std::bad_alloc();
+        std::copy_n(begin, total_samples, result);
+        *out_len = total_samples;
+        return result;
+    } catch (const std::exception& error) {
+        set_error(std::string("TrainV6 render: ") + error.what());
+        return nullptr;
+    }
+}
+#endif
+
 VoiceHandle* open_voice_impl(const char* bank_dir) {
     g_last_error.clear();
     if (!bank_dir || !*bank_dir) {
@@ -1230,13 +1336,25 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
         set_error("Unable to resolve Vocaloid bank directory");
         return nullptr;
     }
-    auto* h = new VoiceHandle();
+    auto h = std::make_unique<VoiceHandle>();
     h->bank_dir = bank_dir;
     h->name = root.filename().string();
     if (h->name.empty()) {
         h->name = VOCALOID_FAMILY == 7 ? "Vocaloid7" : (VOCALOID_FAMILY == 6 ? "Vocaloid6" : "Vocaloid4");
     }
     h->voice_seed = fnv1a(h->name);
+
+#if VOCALOID_FAMILY == 6
+    if (fs::exists(canonical_root / "v6.yaml", ec)) {
+        try {
+            open_trainv6(*h, canonical_root);
+            return h.release();
+        } catch (const std::exception& error) {
+            set_error(std::string("TrainV6 open: ") + error.what());
+            return nullptr;
+        }
+    }
+#endif
 
     // Recursive scan across nested subdirectories (e.g. VoiceDB/, samples/, wav/, models/).
     std::vector<fs::path> oto_files;
@@ -1351,7 +1469,7 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
         }
     }
 
-    return h;
+    return h.release();
 }
 
 float* render_impl(void* handle, const char* score_json, size_t* out_len) {
@@ -1399,6 +1517,7 @@ float* render_impl(void* handle, const char* score_json, size_t* out_len) {
             if (const auto* v = nv.get("midi_tone")) n.midi_tone = std::clamp(v->as_double(60.0), 12.0, 115.0);
             if (const auto* v = nv.get("lyric")) n.lyric = v->as_string("");
             if (const auto* v = nv.get("phoneme")) n.phoneme = v->as_string(n.lyric);
+            if (const auto* v = nv.get("language")) n.language = v->as_string("");
             total_sec = std::max(total_sec, n.start_sec + n.duration_sec);
             score.notes.push_back(std::move(n));
         }
@@ -1407,6 +1526,15 @@ float* render_impl(void* handle, const char* score_json, size_t* out_len) {
     size_t total_samples = std::max<size_t>(1, static_cast<size_t>(std::ceil(total_sec * score.sample_rate)));
     // Cap at 10 minutes to prevent OOM on malformed input.
     total_samples = std::min<size_t>(total_samples, static_cast<size_t>(score.sample_rate) * 600);
+#if VOCALOID_FAMILY == 6
+    if (h->trainv6) {
+        if (total_sec > 600.0) {
+            set_error("TrainV6 score duration exceeds 600 seconds.");
+            return nullptr;
+        }
+        return render_trainv6(*h, score, total_samples, out_len);
+    }
+#endif
     std::vector<float> mix(total_samples, 0.0f);
 
     int prev_daisy_phone = -1;
@@ -1463,6 +1591,9 @@ char* speakers_impl(void* handle) {
     auto* h = static_cast<VoiceHandle*>(handle);
     std::string engine = VOCALOID_FAMILY == 7 ? "Vocaloid7" : (VOCALOID_FAMILY == 6 ? "Vocaloid6" : "Vocaloid4");
     std::string mode = h->has_daisy_db ? "daisy_ddb" : (h->has_open_wav ? "open_wav" : "unavailable");
+#if VOCALOID_FAMILY == 6
+    if (h->trainv6) mode = "trainv6_custom";
+#endif
     std::string escaped;
     for (char c : h->name) {
         if (c == '"' || c == '\\') escaped.push_back('\\');

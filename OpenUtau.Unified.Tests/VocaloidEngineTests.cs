@@ -14,6 +14,45 @@ using Xunit;
 namespace OpenUtau.Unified.Tests;
 
 public sealed class VocaloidEngineTests {
+    [Fact]
+    public void TrainV6_MissingExplicitSpeakerRows_IsRejected() {
+        string temp = TestFixtures.CreateTempDir("trainv6_missing_row");
+        try {
+            File.WriteAllText(Path.Combine(temp, "v6.yaml"), "bank_id: custom\nlanguage_id: 0\n");
+            File.WriteAllText(Path.Combine(temp, "bank.json"), new JObject { ["Components\\custom"] = new JObject {
+                ["TModelName"] = "voice", ["PModelName"] = "pitch",
+            }}.ToString());
+            var bank = Assert.IsType<VocaloidBankInfo>(VocaloidBankReader.InspectBankDirectory(temp));
+            Assert.True(bank.IsTrainV6Package);
+            Assert.Contains("NPIdx", bank.TrainV6Diagnostic);
+            if (VocaloidNativeBridge.IsV6Available) {
+                Assert.False(VocaloidNativeBridge.TryRenderPhrase(VocaloidBankFamily.Vocaloid6, temp, "{}", out var samples, out var error));
+                Assert.Empty(samples);
+                Assert.Contains("NPIdx", error);
+            }
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
+    [Fact]
+    public void TrainV6_RealCustomPackage_RendersOriginalModel_WhenProvided() {
+        string? directory = Environment.GetEnvironmentVariable("OPENUTAU_TRAINV6_TEST_BANK");
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory) || !VocaloidNativeBridge.IsV6Available) return;
+        var bank = Assert.IsType<VocaloidBankInfo>(VocaloidBankReader.InspectBankDirectory(directory));
+        Assert.True(bank.IsTrainV6Package);
+        Assert.Null(bank.TrainV6Diagnostic);
+        string phoneme = bank.Language == "en" ? "V" : "a";
+        string score = new JObject { ["sample_rate"] = 44100, ["notes"] = new JArray(new JObject {
+            ["start_sec"] = 0, ["duration_sec"] = 0.6, ["midi_tone"] = 60,
+            ["lyric"] = phoneme, ["phoneme"] = phoneme, ["language"] = bank.Language,
+        }) }.ToString();
+        Assert.True(VocaloidNativeBridge.TryRenderPhrase(VocaloidBankFamily.Vocaloid6, directory, score, out var samples, out var error), error);
+        Assert.Equal(26460, samples.Length);
+        Assert.All(samples, sample => Assert.True(float.IsFinite(sample)));
+        Assert.Contains(samples, sample => Math.Abs(sample) > 1e-5);
+    }
+
     private sealed class MockVocaloidBackend : IVocaloidNativeBackend {
         public VocaloidBankFamily LastFamily { get; private set; }
         public string? LastBankDir { get; private set; }

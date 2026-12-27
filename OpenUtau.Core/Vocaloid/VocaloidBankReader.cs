@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Xml.Linq;
 using Newtonsoft.Json.Linq;
+using YamlDotNet.RepresentationModel;
 
 namespace OpenUtau.Core.Vocaloid {
     public enum VocaloidBankFamily {
@@ -30,6 +31,8 @@ namespace OpenUtau.Core.Vocaloid {
         public bool HasOpenOnnx { get; init; }
         public bool HasReadableDaisyDb { get; init; }
         public bool LikelyProtected { get; init; }
+        public bool IsTrainV6Package { get; init; }
+        public string? TrainV6Diagnostic { get; init; }
     }
 
     public static class VocaloidBankReader {
@@ -123,6 +126,11 @@ namespace OpenUtau.Core.Vocaloid {
                 if (!Directory.Exists(dir)) return false;
 
                 var rootFiles = Directory.EnumerateFiles(dir).ToList();
+                if (File.Exists(Path.Combine(dir, "v6.yaml"))) {
+                    string fullDirectory = Path.GetFullPath(dir);
+                    if (seen.Add(fullDirectory)) results.Add(ReadTrainV6Metadata(fullDirectory));
+                    return true;
+                }
                 string? v7Manifest = rootFiles.FirstOrDefault(path => Path.GetExtension(path).Equals(".vmanifest", StringComparison.OrdinalIgnoreCase));
                 if (v7Manifest != null) {
                     string fullDirectory = Path.GetFullPath(dir);
@@ -139,7 +147,8 @@ namespace OpenUtau.Core.Vocaloid {
 
                 // If a nested subdirectory owns a .vmanifest (e.g. VOCALOID7/VoiceBank/Example/bank.vmanifest),
                 // let ScanDirectory descend to that exact bank directory rather than claiming the parent folder.
-                if (allFiles.Any(f => Path.GetExtension(f).Equals(".vmanifest", StringComparison.OrdinalIgnoreCase))) {
+                if (allFiles.Any(f => Path.GetExtension(f).Equals(".vmanifest", StringComparison.OrdinalIgnoreCase)
+                    || Path.GetFileName(f).Equals("v6.yaml", StringComparison.OrdinalIgnoreCase))) {
                     return false;
                 }
 
@@ -217,6 +226,55 @@ namespace OpenUtau.Core.Vocaloid {
             } catch {
                 return false;
             }
+        }
+
+        /// <summary>识别带显式说话人注册的 TrainV6 声库，检查原始模型是否齐全。</summary>
+        private static VocaloidBankInfo ReadTrainV6Metadata(string directory) {
+            string name = Path.GetFileName(directory);
+            string language = "ja";
+            string? diagnostic = null;
+            try {
+                var yaml = new YamlStream();
+                using (var reader = File.OpenText(Path.Combine(directory, "v6.yaml"))) yaml.Load(reader);
+                var config = (YamlMappingNode)yaml.Documents.Single().RootNode;
+                string? Value(string key) => config.Children.TryGetValue(new YamlScalarNode(key), out var value)
+                    ? (value as YamlScalarNode)?.Value : null;
+                if (Value("format_version") is { } version && version != "1") throw new InvalidDataException("Unsupported TrainV6 format version.");
+                string id = Value("bank_id") ?? throw new InvalidDataException("Missing bank_id in v6.yaml.");
+                if (string.IsNullOrWhiteSpace(id)) throw new InvalidDataException("Missing bank_id in v6.yaml.");
+                language = Value("language_id") switch {
+                    null or "0" => "ja", "1" => "en", "4" => "zh",
+                    _ => throw new InvalidDataException("Unsupported TrainV6 language_id."),
+                };
+                var registration = JObject.Parse(File.ReadAllText(Path.Combine(directory, "bank.json")))["Components\\" + id] as JObject
+                    ?? throw new InvalidDataException("Missing TrainV6 bank registration.");
+                if (registration["NPIdx"]?.Type != JTokenType.Integer || (int)registration["NPIdx"]! is < 0 or > 65535)
+                    throw new InvalidDataException("Missing or invalid explicit NPIdx (speaker rows).");
+
+                string pitch = registration.Value<string>("PModelName") ?? string.Empty;
+                string timbre = registration.Value<string>("TModelName") ?? pitch;
+                bool ValidName(string model) => !string.IsNullOrWhiteSpace(model) && model is not "." and not ".."
+                    && !model.Contains('/') && !model.Contains('\\') && !model.Contains(':');
+                if (!ValidName(pitch) || !ValidName(timbre)) throw new InvalidDataException("Missing or invalid TrainV6 model name.");
+                string models = Path.GetFullPath(Path.Combine(directory, Value("model_directory") ?? string.Empty));
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!string.Equals(models, directory, comparison) && !models.StartsWith(directory + Path.DirectorySeparatorChar, comparison))
+                    throw new InvalidDataException("TrainV6 model_directory must be inside the imported bank.");
+                var missing = new List<string>();
+                foreach (string model in new[] { timbre + ".vtb2", pitch + ".vpit" }) {
+                    if (!File.Exists(Path.Combine(models, model))) missing.Add(model);
+                }
+                if (!File.Exists(Path.Combine(models, timbre + ".vtmg")) && !File.Exists(Path.Combine(models, "VOCALOID6.vtmg")))
+                    missing.Add(timbre + ".vtmg / VOCALOID6.vtmg");
+                if (missing.Count > 0) diagnostic = "Missing TrainV6 models: " + string.Join(", ", missing);
+            } catch (Exception e) {
+                diagnostic = e.Message;
+            }
+            return new VocaloidBankInfo {
+                Name = name, Directory = directory, Family = VocaloidBankFamily.Vocaloid6,
+                Vendor = "TrainV6", Version = "6.0", Language = language,
+                IsTrainV6Package = true, TrainV6Diagnostic = diagnostic,
+            };
         }
 
         /// <summary>读取 VOCALOID7 声库名称及 VoiceType 清单，保留原始模型。</summary>

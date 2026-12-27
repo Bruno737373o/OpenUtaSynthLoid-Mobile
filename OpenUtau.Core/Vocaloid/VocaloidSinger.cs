@@ -58,6 +58,7 @@ namespace OpenUtau.Core.Vocaloid {
         }
 
         public override void Reload() {
+            FreeMemory();
             errors.Clear();
             avatarData = null;
             avatarPath = null;
@@ -73,6 +74,7 @@ namespace OpenUtau.Core.Vocaloid {
             if (VocaloidBankReader.InspectBankDirectory(BankInfo.Directory) is { } refreshed) {
                 BankInfo = refreshed;
             }
+            if (BankInfo.TrainV6Diagnostic is { } diagnostic) errors.Add(diagnostic);
 
             TryLoadImages();
             found = true;
@@ -100,6 +102,10 @@ namespace OpenUtau.Core.Vocaloid {
         }
 
         private string BuildOtherInfo() {
+            if (BankInfo.IsTrainV6Package) {
+                return "Engine: VOCALOID6 / OpenV6 (experimental)\nLanguage: " + BankInfo.Language
+                    + "\nSynthesis: " + (BankInfo.TrainV6Diagnostic ?? "Original model files found; native inference is experimental.");
+            }
             if (BankInfo.Family == VocaloidBankFamily.Vocaloid7) {
                 string status = BankInfo.HasReadableDaisyDb
                     ? "Native DSE7/Daisy DDB/DDI engine ready"

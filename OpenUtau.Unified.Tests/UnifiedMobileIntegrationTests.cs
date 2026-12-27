@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Newtonsoft.Json.Linq;
 using OpenUtau.Core.ExpressionGraph;
 using OpenUtau.Core.Render;
 using OpenUtau.Core.SynthV;
@@ -87,6 +88,41 @@ public sealed class UnifiedMobileIntegrationTests {
             using var singer = new VocaloidSinger(bank);
             Assert.Contains("inference engine unavailable", singer.OtherInfo);
             Assert.Empty(Directory.EnumerateFiles(stage, "character.txt", SearchOption.AllDirectories));
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
+    [Fact]
+    public async Task GenericInstaller_DetectsTrainV6WithoutConfusingVtb2WithV7() {
+        string temp = TestFixtures.CreateTempDir("trainv6_package");
+        try {
+            string zip = Path.Combine(temp, "voice.zip");
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create)) {
+                void Add(string name, string contents) {
+                    using var writer = new StreamWriter(archive.CreateEntry("Group/Custom/" + name).Open());
+                    writer.Write(contents);
+                }
+                Add("v6.yaml", "format_version: 1\nbank_id: custom\nlanguage_id: 4\nmodel_directory: Model\n");
+                Add("bank.json", new JObject { ["Components\\custom"] = new JObject {
+                    ["TModelName"] = "voice", ["PModelName"] = "pitch", ["NPIdx"] = 513,
+                }}.ToString());
+                Add("Model/voice.vtb2", "fixture");
+                Add("Model/pitch.vpit", "fixture");
+                Add("Model/voice.vtmg", "fixture");
+            }
+            string stage = Path.Combine(temp, "stage");
+            var installer = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:utau");
+            await BuiltinSingerInstallTransaction.StagePayloadAsync(installer, zip, "utau",
+                Encoding.UTF8, Encoding.UTF8, stage, new Progress<(double, string)>(), CancellationToken.None);
+            var bank = Assert.Single(VocaloidBankReader.ScanDirectory(stage));
+            Assert.Equal(VocaloidBankFamily.Vocaloid6, bank.Family);
+            Assert.True(bank.IsTrainV6Package);
+            Assert.Equal("zh", bank.Language);
+            Assert.Null(bank.TrainV6Diagnostic);
+            Assert.Equal("Custom", bank.Name);
+            File.Delete(Path.Combine(bank.Directory, "Model", "pitch.vpit"));
+            Assert.Contains("pitch.vpit", VocaloidBankReader.InspectBankDirectory(bank.Directory)!.TrainV6Diagnostic);
         } finally {
             TestFixtures.SafeDelete(temp);
         }

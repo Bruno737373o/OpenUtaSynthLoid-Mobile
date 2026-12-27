@@ -1,4 +1,28 @@
-# OpenUtaSynthLoid Unified Mobile 2.0.22
+# OpenUtaSynthLoid Unified Mobile 2.0.23
+
+## OpenV6 experimental para bancos personalizados TrainV6 (2.0.23)
+
+O `libvocaloid6.so` inclui o código MIT do OpenV6 do OpenUTAU++ (`ba5aa837551f8b7a61a8f7059e4f1cff9bca19d9`). A seleção só é realizada para pacotes personalizados identificados por `v6.yaml` e `bank.json`, com `NPIdx` explícito (byte inferior = linha de timbre, byte superior = linha de pitch). O aplicativo não usa o algoritmo de seleção por aproximação do C API original, nem a tabela de speakers vazia. A inferência recebe a nota e os fonemas, a curva de pitch e breathiness, e mantém 44,1 kHz com o pré-roll de 0,5 s ajustado à timeline do editor. A rota permanece experimental até a verificação com um banco real.
+
+Importe o ZIP contendo o diretório completo, por exemplo:
+
+```text
+CustomVoice/
+  v6.yaml             # format_version: 1, bank_id, language_id, model_directory: Model
+  bank.json           # Components\\<bank_id>: TModelName, PModelName, NPIdx
+  Model/
+    voice.vtb2        # TModelName
+    pitch.vpit        # PModelName
+    voice.vtmg        # TModelName (ou VOCALOID6.vtmg original fornecido com o banco)
+```
+
+Imagens e modelos originais permanecem locais. A importação distingue essa estrutura dos bancos V7, mesmo que ambos usem `.vtb2`, verifica os arquivos registrados e mostra diagnóstico na ficha do cantor para pacotes incompletos. Os caminhos de modelos devem estar dentro do banco importado. Se o motor rejeitar os modelos, o render retorna silêncio com erro no log.
+
+O teste real condicional `TrainV6_RealCustomPackage_RendersOriginalModel_WhenProvided` usa a variável `OPENUTAU_TRAINV6_TEST_BANK` com o caminho de um banco personalizado legítimo contendo os modelos originais completos. A pasta Downloads não continha um pacote desse formato. Os bancos comerciais criptografados V6/V7 continuam fora dessa rota, e o OpenV7 upstream ainda está incompleto (mesmo na tag anterior `v0.2.0`).
+
+Validação Linux: 75 testes contabilizados pela suíte .NET, incluindo o teste real condicional que não executou por falta de banco; 4/4 testes CTest passaram, incluindo cinco casos de rejeição de pacotes TrainV6 inválidos e caminhos externos. A seleção nativa valida o índice explícito de duração; se o modelo original tiver uma única condição e o registro não especificar índice, usa essa condição única.
+
+APK universal 2.0.23 (`BuildNumber=20023`, target API 37): verificação de `zipalign -c -P 16 4`, assinaturas APK v2/v3, licença OpenV6 em `assets/licenses/` e segmentos ELF LOAD de 40 bibliotecas (20 por ABI) com alinhamento mínimo `0x4000`. A versão final de `libvocaloid6.so` empacotada foi conferida nas duas ABIs. Nenhum dispositivo/emulador Android estava conectado via ADB.
 
 ## Compatibilidade com pacotes OpenUTAU++ (2.0.22)
 
@@ -93,7 +117,7 @@ Para preservar a identidade vocal original de cada banco, o aplicativo **nunca**
 
 ```bash
 dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --verbosity minimal
-dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.22 -p:BuildNumber=20022
+dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.23 -p:BuildNumber=20023
 ```
 
 O APK `2.0.21` foi validado com 70/70 testes automatizados aprovados (incluindo verificação nativa real dos 94 bancos Flat 1.4 + `vocoder.zip`, `Kasane Teto (Lite)` SV1 AI Lite, `Kasane Teto AI 2` / `GUMI AI 2` / `Yi Xi 2` + `modelos de duração.zip` e `mikuv4p.zip`), `zipalign -c -P 16 4`, assinatura v2/v3 e bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB).

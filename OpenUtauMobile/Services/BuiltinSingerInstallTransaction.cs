@@ -486,7 +486,8 @@ namespace OpenUtauMobile.Services
                     {
                         hasConfigJson = true;
                     }
-                    else if (fileName.Equals("vocaloid.json", StringComparison.OrdinalIgnoreCase)
+                    else if (fileName.Equals("v6.yaml", StringComparison.OrdinalIgnoreCase)
+                        || fileName.Equals("vocaloid.json", StringComparison.OrdinalIgnoreCase)
                         || fileName.Equals("v4voice.json", StringComparison.OrdinalIgnoreCase)
                         || fileName.Equals("vocaloid4.json", StringComparison.OrdinalIgnoreCase)
                         || fileName.Equals("voice.xml", StringComparison.OrdinalIgnoreCase)

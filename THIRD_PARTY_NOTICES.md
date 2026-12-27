@@ -35,6 +35,7 @@ OpenUTAU++
 - Source: https://github.com/aish22811-art/OpenUTAU-Plus-Plus, commit `9321ae3da78aad361c40c51ae6cc420d023aa33b`.
 - License: MIT, Copyright (c) 2014 StAkira; see licenses/OpenUtau.MIT.txt.
 - Adapted behavior: explicit lyric phonemes, per-note language prefixes, contiguous extender handling, and VOCALOID7 manifest voice-type metadata.
+- OpenV6 native code for explicitly registered custom TrainV6 models: revision `ba5aa837551f8b7a61a8f7059e4f1cff9bca19d9`, `native/vocaloid/openv6/`. The upstream MIT license is retained in that directory. The mobile adapter replaces the upstream C API's speaker guessing with explicit NPIdx registration.
 
 RynthVX
 
