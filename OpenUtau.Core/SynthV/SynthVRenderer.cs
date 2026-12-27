@@ -155,7 +155,7 @@ namespace OpenUtau.Core.SynthV {
                 return EmptyRender(phrase);
             }
 
-            if (singer.BankFormat == SynthVBankFormat.SynthV2ResourceArchive) {
+            if (singer.BankFormat is SynthVBankFormat.SynthV2ResourceArchive or SynthVBankFormat.SynthV1Lite) {
                 return await Task.Run(() => RenderRynthV(phrase, singer, cancellation), cancellation.Token);
             }
 
@@ -219,7 +219,7 @@ namespace OpenUtau.Core.SynthV {
             if (!singer.Loaded || singer.Voice == null) {
                 return EmptyPitch();
             }
-            if (singer.BankFormat == SynthVBankFormat.SynthV2ResourceArchive) {
+            if (singer.BankFormat is SynthVBankFormat.SynthV2ResourceArchive or SynthVBankFormat.SynthV1Lite) {
                 return RynthVNative.TryPredictPitch(phrase, singer, out var rvxPitch) ? rvxPitch : EmptyPitch();
             }
             if (singer.BankFormat == SynthVBankFormat.SynthV1Standard) {

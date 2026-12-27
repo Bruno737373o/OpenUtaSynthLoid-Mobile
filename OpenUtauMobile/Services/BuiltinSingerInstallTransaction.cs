@@ -505,7 +505,7 @@ namespace OpenUtauMobile.Services
                 string? parent = Path.GetDirectoryName(dir);
                 if (!string.IsNullOrEmpty(parent) && !string.Equals(Path.GetFullPath(dir), Path.GetFullPath(stagingRoot), PathComparison))
                 {
-                    RenameToManifestFolderIfSafe(parent, dir, manifest.Name);
+                    RenameToManifestFolderIfSafe(parent, dir, manifest.Name, manifest.Version);
                 }
             }
 
@@ -652,7 +652,7 @@ namespace OpenUtauMobile.Services
             if (!string.IsNullOrEmpty(parent)
                 && (!hadVoiceJson || Path.GetFileName(dir).Contains("installer", StringComparison.OrdinalIgnoreCase)))
             {
-                RenameToManifestFolderIfSafe(parent, dir, voice.Name);
+                RenameToManifestFolderIfSafe(parent, dir, voice.Name, voice.Version);
             }
             return true;
         }
@@ -686,7 +686,7 @@ namespace OpenUtauMobile.Services
             }
         }
 
-        private static void RenameToManifestFolderIfSafe(string stagingRoot, string currentDir, string? displayName)
+        private static void RenameToManifestFolderIfSafe(string stagingRoot, string currentDir, string? displayName, string? version = null)
         {
             if (string.IsNullOrWhiteSpace(displayName)) return;
             string desired = SanitizeFolderName(displayName, string.Empty);
@@ -696,6 +696,44 @@ namespace OpenUtauMobile.Services
             if (!Directory.Exists(desiredPath))
             {
                 Directory.Move(currentDir, desiredPath);
+                return;
+            }
+
+            // Disambiguate colliding versions in bulk archives (e.g. ANRI Arcane 101b1 vs 102, Muxin AI 2 200 vs 300)
+            // instead of leaving an opaque 32-hex GUID directory behind.
+            string verSuffix = SanitizeFolderName(version, string.Empty);
+            string disambiguatedName = !string.IsNullOrWhiteSpace(verSuffix)
+                ? $"{displayName.Trim()} ({verSuffix})"
+                : displayName.Trim();
+            string candidate = SanitizeFolderName(disambiguatedName, desired);
+            string candidatePath = Path.Combine(stagingRoot, candidate);
+            int counter = 2;
+            while (Directory.Exists(candidatePath))
+            {
+                disambiguatedName = !string.IsNullOrWhiteSpace(verSuffix)
+                    ? $"{displayName.Trim()} ({verSuffix} #{counter})"
+                    : $"{displayName.Trim()} ({counter})";
+                candidate = SanitizeFolderName(disambiguatedName, $"{desired}_{counter}");
+                candidatePath = Path.Combine(stagingRoot, candidate);
+                counter++;
+            }
+            Directory.Move(currentDir, candidatePath);
+            UpdateManifestDisplayName(candidatePath, disambiguatedName);
+        }
+
+        private static void UpdateManifestDisplayName(string bankDir, string newName)
+        {
+            foreach (string fileName in new[] { "voice.json", "opensv-voice.json" })
+            {
+                string path = Path.Combine(bankDir, fileName);
+                if (!File.Exists(path)) continue;
+                try
+                {
+                    var obj = JObject.Parse(File.ReadAllText(path, Encoding.UTF8));
+                    obj["name"] = newName;
+                    File.WriteAllText(path, obj.ToString(Formatting.Indented), Encoding.UTF8);
+                }
+                catch { /* non-fatal */ }
             }
         }
 

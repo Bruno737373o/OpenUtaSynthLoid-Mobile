@@ -177,7 +177,9 @@ public sealed class SynthVEngineTests {
             singer.EnsureLoaded();
             Assert.Equal(SynthVBankFormat.SynthV2ResourceArchive, singer.BankFormat);
             Assert.Empty(singer.Errors);
-            Assert.Contains("inference unavailable on this device", singer.OtherInfo);
+            Assert.Contains(
+                RynthVNative.IsAvailable ? "RynthVX DNNI v3" : "inference unavailable on this device",
+                singer.OtherInfo);
             Assert.Equal(new[] { "205", "201" }, RynthVNative.GetRevisionDirectories(singer).Select(path => Path.GetFileName(path)));
             var phrase = TestFixtures.CreateRenderPhrase(singer, new SynthVRenderer(), ("あ", 0, 480, 60));
             var score = RynthVNative.BuildScore(phrase, singer.DefaultLanguage);

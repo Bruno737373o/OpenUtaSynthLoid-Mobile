@@ -93,7 +93,10 @@ namespace OpenUtau.Core {
                 HomePathIsAscii = true;
                 AppImagePath = Environment.GetEnvironmentVariable("APPIMAGE");
                 if (File.Exists(AppImagePath)) {
-                    IsAppImage = Environment.GetEnvironmentVariable("IS_OPENUTAU_APPIMAGE").Equals("true");
+                    IsAppImage = string.Equals(
+                        Environment.GetEnvironmentVariable("IS_OPENUTAU_APPIMAGE"),
+                        "true",
+                        StringComparison.Ordinal);
                 }
             } else {
                 // AppContext.BaseDirectory correctly resolves to the application's output

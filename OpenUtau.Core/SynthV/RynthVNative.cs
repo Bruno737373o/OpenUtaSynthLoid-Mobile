@@ -135,14 +135,18 @@ namespace OpenUtau.Core.SynthV {
             return true;
         }
 
-        internal static string[] GetRevisionDirectories(SynthVSinger singer) =>
-            (singer.Voice?.ResourceModels ?? new List<string>())
+        internal static string[] GetRevisionDirectories(SynthVSinger singer) {
+            if (singer.BankFormat == SynthVBankFormat.SynthV1Lite) {
+                return Directory.Exists(singer.VoiceDir) ? new[] { singer.VoiceDir } : Array.Empty<string>();
+            }
+            return (singer.Voice?.ResourceModels ?? new List<string>())
                 .Select(relative => relative.Split('/')[0])
                 .Where(version => int.TryParse(version, out _))
                 .Distinct(StringComparer.Ordinal)
                 .OrderByDescending(version => int.Parse(version))
                 .Select(version => Path.Combine(singer.VoiceDir, version))
                 .Where(Directory.Exists).ToArray();
+        }
 
         internal static List<string> ListVocalModes(SynthVSinger singer) {
             var modes = new List<string>();

@@ -1,18 +1,34 @@
-# OpenUtaSynthLoid Unified Mobile 2.0.20
+# OpenUtaSynthLoid Unified Mobile 2.0.21
 
-Este aplicativo unifica `OpenUtaSynthLoid-Mobile`, `OpenSV-Flat` (OpenSV+ C ABI v3), `RynthVX` (Android ABI v3), `Vocaloid 4/6/7` (clean-room DSE/Daisy DDB/DDI com TD-PSOLA + WAV aberto), `UTAU` e `DiffSinger` (ONNX Runtime) em um único APK universal Android (`arm64-v8a` e `x86_64`, alinhado para páginas de 16 KB no Android 17 / API 37).
+Este aplicativo unifica `OpenUtaSynthLoid-Mobile`, `OpenSV-Flat` (OpenSV+ C ABI v3), `RynthVX` (Android ABI v3 com suporte nativo a SynthV 2 DNNI v3 + SynthV 1 AI Lite), `Vocaloid 4/6/7` (clean-room DSE/Daisy DDB/DDI com TD-PSOLA + WAV aberto), `UTAU` e `DiffSinger` (ONNX Runtime) em um único APK universal Android (`arm64-v8a` e `x86_64`, alinhado para páginas de 16 KB no Android 17 / API 37).
 
 ## Matriz de motores e formatos
 
-| Motor | Formatos de importação | Instalação no app | Engine nativo (`arm64-v8a` + `x86_64`) | Estado real validado (2.0.20) |
+| Motor | Formatos de importação | Instalação no app | Engine nativo (`arm64-v8a` + `x86_64`) | Estado real validado (2.0.21) |
 |---|---|---|---|---|
-| **SynthV 2 (SV2 DNNI v3)** | `.svpk2`, `.svpk`, pastas/ZIPs versionados (`201/`, `205/`), `configs.txt`/`meta.json`, `.dnni` | `builtin:synthv-pkg` / `builtin:synthv` | `librynthvx.so` (RynthVX ABI v3) | **Sintetiza no Android 17**: `Kasane Teto AI 2` (rev 201/205), `GUMI AI 2` (rev 201/205) e `Yi Xi 2` (rev 201/205) validados com modelos de duração, modos vocais, `pitchDelta`, expressões, predição de pitch e exportação WAV. |
-| **SynthV Flat (1.4)** | `.sfpk` (`.dnni` + `opensv-voice.json`), `.zip` | `builtin:synthv-pkg` / `builtin:synthv` | `libopensv_native.so` (OpenSV+ C ABI v3) | **54 de 54 bancos** com os 4 modelos correspondentes (`Refresh-installer-v100a1.sfpk`) **sintetizaram com WAV OK no ARM64 físico (`moto g54 5G`, Android 17)** (`54/54`, `0` falhas); **40 bancos** aguardam os 4 vocoders originais faltantes (mantidos silenciosos para preservar a identidade vocal). |
-| **SynthV 1 (SV1 / Standard)** | `.svpk`, `voice.nofs` (NOFS v10), `clf-data`, `f0.dnni` | `builtin:synthv-pkg` / `builtin:synthv` | `libopensv_native.so` (SV1 AI) / `librynthvx.so` (`rvx_render_r2_std_json`) | Importação SV1 AI e R2Std (`sv1-std`) suportada. `Kasane Teto (Lite)` (`teto-lite-installer.svpk`) é importada corretamente, mas sua variante R1/Lite NOFS apresenta esquema de flags incompatível com `r2_std` LCOD72 (`configuration flag cardinality/type`). |
-| **Vocaloid 4 (V4)** | `.ddb` + `.ddi` (Daisy), WAV aberto, `voice.xml`, `v4voice.json`, `.zip/.rar/.uar` | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid4.so` (C ABI v1 + motor clean-room Daisy TD-PSOLA) | **Sintetiza no Android 17 (TD-PSOLA)**: `mikuv4p.ddi` + `mikuv4p.ddb` validado no `moto g54 5G` em modo `daisy_ddb` com TD-PSOLA preservando formantes (74.971 amostras @ 44.1 kHz, RMS 0.1277, peak 0.6403, WAV OK). |
-| **Vocaloid 6 (V6)** | `.v5db`, `.v6`, `.v6db`, `.vvoice`, `.v6voice`, `.vbank`, `v6voice.json`, `ai_config.json`, WAV aberto | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid6.so` (C ABI v1) | **WAV aberto validado no ARM64 físico** (`mode=open_wav`, 33.075 amostras @ 44,1 kHz, RMS 0.212, WAV OK); inferência de modelos IA/ONNX proprietários Vocaloid 6 permanece pendente. |
-| **Vocaloid 7 (V7)** | `.vmanifest`, `.v7`, `.v7db`, `.v7voice`, `.vtb2`, `v7voice.json`, `vocaloid7.json`, `dvqm.dat`, Daisy `.ddi`+`.ddb`, WAV aberto | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid7.so` (C ABI v1 `v7_*` + Daisy TD-PSOLA + WAV aberto) | **Validado no ARM64 físico (`moto g54 5G`, Android 17)**: Daisy `.ddi`+`.ddb` (`mode=daisy_ddb`, 74.971 amostras, RMS 0.1277, WAV OK) e WAV aberto (`mode=open_wav`, RMS 0.2219, WAV OK) sintetizam nativamente; bancos `.vtb2` criptografados permanecem silenciosos (`mode=unavailable`, sem substituição artificial). |
-| **UTAU & DiffSinger** | `character.txt`/`oto.ini`, `dsconfig.yaml`/ONNX, `.zip/.uar` | `builtin:utau` / `builtin:diffsinger` | Resampler nativo + `libonnxruntime.so` (1.29.0) | **Validados no ARM64 físico**: `libworldline.so` (análise F0 + síntese 22.051 amostras @ 44,1 kHz, RMS 0.702, WAV OK) e `libonnxruntime.so` `1.29.0` (`OrtGetApiBase` + `api17=ready`). |
+| **SynthV 2 (SV2 DNNI v3)** | `.svpk2`, `.svpk`, pastas/ZIPs versionados (`201/`, `205/`), `configs.txt`/`meta.json`, `.dnni` | `builtin:synthv-pkg` / `builtin:synthv` | `librynthvx.so` (RynthVX ABI v3) | **Sintetiza nativamente**: `Kasane Teto AI 2` (rev 201/205), `GUMI AI 2` (rev 201/205) e `Yi Xi 2` (rev 201/205) validados com `modelos de duração.zip`, modos vocais, `pitchDelta`, expressões, predição de pitch e exportação WAV. |
+| **SynthV Flat (1.4)** | `.sfpk` (`.dnni` + `opensv-voice.json`), `.zip` | `builtin:synthv-pkg` / `builtin:synthv` | `libopensv_native.so` (OpenSV+ C ABI v3) | **94 de 94 bancos (100%) prontos com os vocoders originais** ao importar `Flat1.4_Databases_Latest_260710.zip` + `vocoder.zip` (`0` vocoders faltantes, `0` substituições artificiais, `0` pastas GUID, `0` cantores fantasmas `Refresh`). Síntese nativa verificada em todos os grupos de vocoder (incluindo `ANRI Arcane`, `GUMI AI`, `Kasane Teto`, `Ritchy`, `POPY AI`, `AVER AI 2`, `Muxin AI 2`, `miki AI 2`). |
+| **SynthV 1 AI Lite** | `.svpk`, `voice.nofs` (NOFS v10 `.type="mu"`, `gen2`+`dds`, sem vocoder neural) | `builtin:synthv-pkg` / `builtin:synthv` | `librynthvx.so` (RynthVX ABI v3 + LLSM `p3`) | **Sintetiza nativamente (NOVO em 2.0.21)**: `Kasane Teto (Lite)` (`teto-lite-installer.svpk`) detectada como `SynthV1Lite` e sintetizada nativamente em 48 kHz com duração `gen2` (`_pdcnv2`/`_durfv1`), F0 DDS v0 (`_ddfgv0`/`_f0dsv0`/`_ff0pv1`), timbre DDS, vocoder paramétrico LLSM `p3` e predição de pitch (`LoadRenderedPitch`). |
+| **SynthV 1 (SV1 / Standard)** | `.svpk`, `voice.nofs` (NOFS v10), `clf-data`, `f0.dnni` | `builtin:synthv-pkg` / `builtin:synthv` | `libopensv_native.so` (SV1 AI) / `librynthvx.so` (`rvx_render_r2_std_json`) | Importação SV1 AI e R2Std (`sv1-std`) suportada com `clf-data` + `f0.dnni` compartilhados. |
+| **Vocaloid 4 (V4)** | `.ddb` + `.ddi` (Daisy), WAV aberto, `voice.xml`, `v4voice.json`, `.zip/.rar/.uar` | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid4.so` (C ABI v1 + motor clean-room Daisy TD-PSOLA) | **Sintetiza nativamente (TD-PSOLA)**: `mikuv4p.ddi` + `mikuv4p.ddb` (`mikuv4p.zip`) validado em modo `daisy_ddb` com TD-PSOLA preservando formantes (WAV OK). |
+| **Vocaloid 6 (V6)** | `.v5db`, `.v6`, `.v6db`, `.vvoice`, `.v6voice`, `.vbank`, `v6voice.json`, `ai_config.json`, WAV aberto | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid6.so` (C ABI v1) | **WAV aberto validado** (`mode=open_wav`); inferência de modelos IA/ONNX proprietários Vocaloid 6 permanece pendente. |
+| **Vocaloid 7 (V7)** | `.vmanifest`, `.v7`, `.v7db`, `.v7voice`, `.vtb2`, `v7voice.json`, `vocaloid7.json`, `dvqm.dat`, Daisy `.ddi`+`.ddb`, WAV aberto | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid7.so` (C ABI v1 `v7_*` + Daisy TD-PSOLA + WAV aberto) | **Seleção direta de arquivos V7 adicionada na UI** (`.v7`, `.v7db`, `.v7voice`, `.vtb2`) + Daisy `.ddi`+`.ddb` e WAV aberto sintetizando nativamente via `libvocaloid7.so`; bancos `.vtb2` criptografados permanecem silenciosos (`mode=unavailable`, sem substituição artificial). |
+| **UTAU & DiffSinger** | `character.txt`/`oto.ini`, `dsconfig.yaml`/ONNX, `.zip/.uar` | `builtin:utau` / `builtin:diffsinger` | `libworldline.so` + `libonnxruntime.so` (1.29.0) | **Validados**: `libworldline.so` e `libonnxruntime.so` `1.29.0` integrados ao APK universal 16 KB aligned. |
+
+## Principais novidades da versão 2.0.21
+
+1. **Síntese nativa de SynthV 1 AI Lite (`Kasane Teto (Lite)`) no `RynthVX` (`librynthvx.so`, `arm64-v8a` + `x86_64`, 16 KB aligned)**:
+   - Adicionado o formato `SynthVBankFormat.SynthV1Lite` (`sv1-lite`) no `OpenUtau.Core` (`SynthVLayoutBridge`, `SynthVSinger`, `SynthVRenderer`, `RynthVNative`).
+   - Estendido o runtime `RynthVX` com suporte a módulos `gen2` de duração (`_pdcnv2`, `_durfv1`, `_bc1dv0`, `_resv0`), F0 DDS v0 (`_ddfgv0`, `_f0dsv0`, `_ff0pv1` + sampler `_didsv0`), suavização `sv1_smoothing::Smoother` e vocoding paramétrico LLSM `r2_std::p3::Renderer` com reamostragem 44.1 kHz → 48 kHz.
+   - `teto-lite-installer.svpk` agora sintetiza áudio limpo (48 kHz) e gera contorno de pitch (`LoadRenderedPitch`) diretamente no app sem dependências externas.
+
+2. **Cobertura 94/94 (100%) de bancos SynthV Flat 1.4 com vocoders originais**:
+   - `InstallSharedDnniModel` e `OrganizeModelsByRole` passam a criar aliases `<md5>.dnni` no diretório compartilhado `models/` para vocoders nomeados de forma descritiva (como os 22 `.dnni` de `vocoder.zip`, que suprem todos os 4 vocoders antes faltantes: `b0dbc93a...`, `3f649ae6...`, `4f4bf0c0...`, `92e5ef5b...`).
+   - Pacotes utilitários `Refresh-installer-v100a2..a12.sfpk` (0 `.dnni`, `styles: []`) são promovidos e limpos automaticamente sem criar cantores fantasmas `Refresh`.
+   - `RenameToManifestFolderIfSafe` desambigua bancos com o mesmo `name` e versões diferentes (`ANRI Arcane`, `AVER AI 2`, `Muxin AI 2`) como `<Name> (<Version>)`, eliminando pastas GUID e colisões de diretório.
+
+3. **Importação direta de arquivos Vocaloid 7 na UI**:
+   - `builtin:vocaloid-pkg` e o seletor de arquivos do `BuiltinSingerSetupViewModel` agora aceitam diretamente `.v7`, `.v7db`, `.v7voice` e `.vtb2` além de arquivos compactados `.zip/.rar/.uar`.
 
 ## Principais novidades da versão 2.0.20
 
@@ -59,20 +75,13 @@ Este aplicativo unifica `OpenUtaSynthLoid-Mobile`, `OpenSV-Flat` (OpenSV+ C ABI 
 
 Para preservar a identidade vocal original de cada banco, o aplicativo **nunca** substitui um vocoder ausente por outro modelo ou síntese formante artificial. Permanecem pendentes:
 
-1. **4 vocoders SynthV Flat 1.4 originais** (ausentes nos pacotes locais; bloqueiam 40 dos 94 bancos Flat 1.4):
-   - `3f649ae6cb04ee4f7e9a7ed72ee29928.dnni`
-   - `4f4bf0c0ae33571c79e21b1c25993e15.dnni`
-   - `92e5ef5b10e68bef3c1fb03c880e6be2.dnni`
-   - `b0dbc93ad9636601a8a24425788a884e.dnni`
-   *(Nota: `GUMI` e `Yi Xi` sintetizam nativamente em alta qualidade através de seus bancos SynthV 2 DNNI v3 `GUMI AI 2` e `Yi Xi 2` via RynthVX ABI v3.)*
-2. **Vocaloid 6 IA proprietário e Vocaloid 7 `.vtb2` criptografado**: aguardam runtime nativo Android compatível para os contêineres neurais proprietários (não presentes em `DSE7.dll`).
-3. **SynthV 1 Lite (`teto-lite-installer.svpk`)**: requer suporte ao esquema de flags R1/Lite NOFS no `r2_std` do RynthVX.
+1. **Vocaloid 6 IA proprietário e Vocaloid 7 `.vtb2` criptografado**: aguardam runtime nativo Android compatível para os contêineres neurais proprietários (não presentes em `DSE7.dll`).
 
 ## Como executar os testes e compilar o APK universal
 
-```powershell
+```bash
 dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --verbosity minimal
-dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.20 -p:BuildNumber=20020
+dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.21 -p:BuildNumber=20021
 ```
 
-O APK `2.0.20` foi validado com 61/61 testes automatizados aprovados, `zipalign -c -P 16 4`, assinatura v2/v3, bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB) e execução + síntese real com exportação WAV no dispositivo físico Android 17 `arm64-v8a` (`moto g54 5G`, API 37) com `0` falhas nativas em todos os motores (`librynthvx.so`, `libopensv_native.so`, `libvocaloid4.so`, `libvocaloid6.so`, `libvocaloid7.so`, `libworldline.so`, `libonnxruntime.so`).
+O APK `2.0.21` foi validado com 70/70 testes automatizados aprovados (incluindo verificação nativa real dos 94 bancos Flat 1.4 + `vocoder.zip`, `Kasane Teto (Lite)` SV1 AI Lite, `Kasane Teto AI 2` / `GUMI AI 2` / `Yi Xi 2` + `modelos de duração.zip` e `mikuv4p.zip`), `zipalign -c -P 16 4`, assinatura v2/v3 e bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB).

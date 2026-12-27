@@ -24,7 +24,10 @@
         <ActionRunId Condition="'$(ActionRunId)' == ''">Unknown</ActionRunId>
         <!-- Strip local PC paths from compiled DLLs, PDBs, and runtime stack traces -->
         <Deterministic>true</Deterministic>
-        <PathMap>$(MSBuildThisFileDirectory)=/src/,$(UserProfile)=/user</PathMap>
+        <_UserHome Condition="'$(UserProfile)' != ''">$(UserProfile)</_UserHome>
+        <_UserHome Condition="'$(_UserHome)' == '' and '$(HOME)' != ''">$(HOME)</_UserHome>
+        <PathMap Condition="'$(_UserHome)' != ''">$(MSBuildThisFileDirectory)=/src/,$(_UserHome)=/user</PathMap>
+        <PathMap Condition="'$(_UserHome)' == ''">$(MSBuildThisFileDirectory)=/src/</PathMap>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Configuration)' == 'Release'">
         <DebugType>none</DebugType>

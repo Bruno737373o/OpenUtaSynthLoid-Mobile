@@ -198,7 +198,7 @@ namespace OpenUtau.Core.SynthV {
                 }
 
                 bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
-                if (bankFormat == SynthVBankFormat.SynthV2ResourceArchive
+                if (bankFormat is SynthVBankFormat.SynthV2ResourceArchive or SynthVBankFormat.SynthV1Lite
                     && (voice.Styles == null || voice.Styles.Count == 0)
                     && RynthVNative.IsAvailable) {
                     var embeddedModes = RynthVNative.ListVocalModes(this);
@@ -269,7 +269,8 @@ namespace OpenUtau.Core.SynthV {
         private void ValidateFormat(string dir, SynthVVoice manifest, SynthVBankFormat format) {
             switch (format) {
                 case SynthVBankFormat.SynthV1Container:
-                case SynthVBankFormat.SynthV1Standard: {
+                case SynthVBankFormat.SynthV1Standard:
+                case SynthVBankFormat.SynthV1Lite: {
                     string containerFile = !string.IsNullOrWhiteSpace(manifest.Container) ? manifest.Container! : "voice.nofs";
                     if (!File.Exists(Path.Combine(dir, containerFile))) {
                         errors.Add($"SynthV 1 container not found: {containerFile}");
@@ -325,6 +326,7 @@ namespace OpenUtau.Core.SynthV {
             string formatLabel = bankFormat switch {
                 SynthVBankFormat.SynthV1Container => "Synthesizer V (SV1 / NOFS)",
                 SynthVBankFormat.SynthV1Standard => "Synthesizer V 1 Standard (R2Std / LLSM)",
+                SynthVBankFormat.SynthV1Lite => "Synthesizer V 1 AI Lite (NOFS / LLSM)",
                 SynthVBankFormat.SynthVFlat => "Synthesizer V Flat (SFPK / OpenSV)",
                 SynthVBankFormat.SynthV2ModelFiles => "Synthesizer V 2 (Model Manifest)",
                 SynthVBankFormat.SynthV2Document => "Synthesizer V 2 (OpenSV Document)",
@@ -350,6 +352,12 @@ namespace OpenUtau.Core.SynthV {
                 parts.Add(RynthVNative.IsAvailable
                     ? "Engine: RynthVX DNNI v3. Requires a compatible shared duration model."
                     : "Engine: DNNI v3 inference unavailable on this device.");
+                return string.Join("\n", parts);
+            }
+            if (bankFormat == SynthVBankFormat.SynthV1Lite) {
+                parts.Add(RynthVNative.IsAvailable
+                    ? "Engine: RynthVX SV1 AI Lite (LLSM) Ready."
+                    : "Engine: RynthVX SV1 AI Lite inference unavailable on this device.");
                 return string.Join("\n", parts);
             }
             if (bankFormat == SynthVBankFormat.SynthV1Standard) {

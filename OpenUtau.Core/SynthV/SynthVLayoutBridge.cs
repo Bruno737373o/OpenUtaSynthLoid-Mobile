@@ -428,7 +428,7 @@ namespace OpenUtau.Core.SynthV {
         /// Plaintext DNNI v1/v2 files are streamed/copied using only a 256-byte header probe (no multi-MB RAM allocation).
         /// Flat AES-256-CBC envelopes are decrypted; official SynthV Studio 2 (R3) DNNI v3 archives are preserved under targetModelsRoot/sv2/.
         /// </summary>
-        public static string InstallSharedDnniModel(string sourceDnniPath, string targetModelsRoot) {
+        public static string InstallSharedDnniModel(string sourceDnniPath, string targetModelsRoot, bool createMd5Alias = true) {
             byte[] head = ReadHead(sourceDnniPath, 256);
             string id = NormalizeModelId(Path.GetFileName(sourceDnniPath));
 
@@ -440,6 +440,9 @@ namespace OpenUtau.Core.SynthV {
                 string destPath = Path.Combine(destDir, id + ".dnni");
                 if (!SamePath(sourceDnniPath, destPath)) {
                     File.Copy(sourceDnniPath, destPath, overwrite: true);
+                }
+                if (createMd5Alias) {
+                    EnsureMd5Alias(destPath, destDir, id);
                 }
                 return destPath;
             }
@@ -465,6 +468,9 @@ namespace OpenUtau.Core.SynthV {
                     Directory.CreateDirectory(destDir);
                     string destPath = Path.Combine(destDir, id + ".dnni");
                     File.WriteAllBytes(destPath, plain);
+                    if (createMd5Alias) {
+                        EnsureMd5Alias(destPath, destDir, id, plain);
+                    }
                     return destPath;
                 }
 
@@ -491,7 +497,8 @@ namespace OpenUtau.Core.SynthV {
         /// </summary>
         public static int OrganizeModelsByRole(string modelsDir, string? targetModelsRoot = null) {
             if (string.IsNullOrWhiteSpace(modelsDir) || !Directory.Exists(modelsDir)) return 0;
-            string destRoot = string.IsNullOrWhiteSpace(targetModelsRoot) ? modelsDir : targetModelsRoot;
+            bool createMd5Alias = !string.IsNullOrWhiteSpace(targetModelsRoot);
+            string destRoot = createMd5Alias ? targetModelsRoot! : modelsDir;
             int moved = 0;
             foreach (string dnniPath in Directory.EnumerateFiles(modelsDir, "*.dnni", SearchOption.AllDirectories).ToList()) {
                 try {
@@ -505,11 +512,14 @@ namespace OpenUtau.Core.SynthV {
                         if (!SamePath(dnniPath, destPath)) {
                             File.Move(dnniPath, destPath, overwrite: true);
                         }
+                        if (createMd5Alias) {
+                            EnsureMd5Alias(destPath, destDir, id);
+                        }
                         moved++;
                         continue;
                     }
                     if (IsFlatEnvelopeBytes(head)) {
-                        string installed = InstallSharedDnniModel(dnniPath, destRoot);
+                        string installed = InstallSharedDnniModel(dnniPath, destRoot, createMd5Alias);
                         if (!SamePath(dnniPath, installed) && File.Exists(dnniPath)) {
                             File.Delete(dnniPath);
                         }
@@ -522,19 +532,67 @@ namespace OpenUtau.Core.SynthV {
             return moved;
         }
 
+        private static void EnsureMd5Alias(string destPath, string destDir, string id, byte[]? plainBytes = null) {
+            try {
+                if (IsHexMd5(id)) return;
+                string md5;
+                if (plainBytes != null) {
+                    md5 = Convert.ToHexString(MD5.HashData(plainBytes)).ToLowerInvariant();
+                } else {
+                    using var fs = File.OpenRead(destPath);
+                    md5 = Convert.ToHexString(MD5.HashData(fs)).ToLowerInvariant();
+                }
+                string aliasPath = Path.Combine(destDir, md5 + ".dnni");
+                if (!File.Exists(aliasPath) && !SamePath(destPath, aliasPath)) {
+                    File.Copy(destPath, aliasPath, overwrite: false);
+                }
+            } catch (Exception e) {
+                Log.Warning(e, "SynthVLayoutBridge: failed creating MD5 alias for {Id}", id);
+            }
+        }
+
+        private static bool IsHexMd5(string value) {
+            if (value.Length != 32) return false;
+            foreach (char c in value) {
+                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return false;
+            }
+            return true;
+        }
+
         /// <summary>Returns true when a Flat config/info.nofs represents a shared-model utility bundle (e.g. Refresh-installer*.sfpk) rather than a playable voicebank.</summary>
         public static bool IsSharedModelBundleConfig(JObject? config, int dnniCount) {
-            if (dnniCount <= 4) return false;
-            if (config == null) return true;
-            string name = (string?)config["name"] ?? string.Empty;
-            bool hasBaseStyle = config["styles"] is JArray styles
-                && styles.Any(s => string.Equals((string?)s?["name"], "(base)", StringComparison.OrdinalIgnoreCase));
-            if (!hasBaseStyle) return true;
-            if (name.Equals("Refresh", StringComparison.OrdinalIgnoreCase)
-                && config["styles"] is JArray arr && arr.Count == 0) {
-                return true;
+            if (config != null) {
+                string name = (string?)config["name"] ?? string.Empty;
+                string vendor = (string?)config["vendor"] ?? string.Empty;
+                bool hasBaseStyle = config["styles"] is JArray styles
+                    && styles.Any(s => string.Equals((string?)s?["name"], "(base)", StringComparison.OrdinalIgnoreCase));
+                if (name.Equals("Refresh", StringComparison.OrdinalIgnoreCase) && !hasBaseStyle) {
+                    return true;
+                }
+                if (vendor.Contains("Press [F5] to refresh", StringComparison.OrdinalIgnoreCase) && !hasBaseStyle) {
+                    return true;
+                }
+                if ((config["models"] is JArray declaredModels && declaredModels.Count > 0 && declaredModels.Count <= 4)
+                    || (config["models"] is JObject declaredMap && declaredMap.HasValues)
+                    || config["base_model"] != null
+                    || config["acoustic_model"] != null
+                    || config["vocoder_model"] != null
+                    || config["duration_model"] != null
+                    || config["f0_model"] != null
+                    || config["pitch_model"] != null
+                    || config["acoustic"] != null
+                    || config["vocoder"] != null
+                    || config["duration"] != null
+                    || config["f0"] != null) {
+                    return false;
+                }
+                if (dnniCount > 4 && !hasBaseStyle) {
+                    return true;
+                }
+                return false;
             }
-            return false;
+            return dnniCount > 4;
         }
 
         /// <summary>Checks whether a SynthV voicebank has all required neural models available locally or in shared models/.</summary>
@@ -549,6 +607,18 @@ namespace OpenUtau.Core.SynthV {
             var format = DetectFormat(voiceDir, voice);
             if (format == SynthVBankFormat.SynthV2ResourceArchive) {
                 missingRoles.Add("DNNI v3 compatible inference engine");
+                return false;
+            }
+            if (format == SynthVBankFormat.SynthV1Lite) {
+                string container = !string.IsNullOrWhiteSpace(voice?.Container) ? voice!.Container! : "voice.nofs";
+                string full = Path.Combine(voiceDir, container);
+                try {
+                    using var nofs = SynthVNofsContainer.Open(full);
+                    if (IsSv1LiteRoles(nofs.ReadModelRoles(), nofs)) {
+                        return true;
+                    }
+                } catch { /* fall through */ }
+                missingRoles.Add("SynthV 1 AI Lite embedded models");
                 return false;
             }
             if (format == SynthVBankFormat.SynthV1Container) {
@@ -623,6 +693,9 @@ namespace OpenUtau.Core.SynthV {
                 if (string.Equals(voice.Format, "sv1-std", StringComparison.OrdinalIgnoreCase)) {
                     return SynthVBankFormat.SynthV1Standard;
                 }
+                if (string.Equals(voice.Format, "sv1-lite", StringComparison.OrdinalIgnoreCase)) {
+                    return SynthVBankFormat.SynthV1Lite;
+                }
                 if (string.Equals(voice.Format, "sfpk", StringComparison.OrdinalIgnoreCase)) {
                     return SynthVBankFormat.SynthVFlat;
                 }
@@ -654,9 +727,19 @@ namespace OpenUtau.Core.SynthV {
             if (File.Exists(Path.Combine(voiceDir, "voice.nofs")) ||
                 File.Exists(Path.Combine(voiceDir, "info.nofs")) ||
                 !string.IsNullOrEmpty(FindPrimaryNofs(voiceDir))) {
-                return File.Exists(Path.Combine(voiceDir, "config.json"))
-                    ? SynthVBankFormat.SynthVFlat
-                    : SynthVBankFormat.SynthV1Container;
+                if (File.Exists(Path.Combine(voiceDir, "config.json"))) {
+                    return SynthVBankFormat.SynthVFlat;
+                }
+                string? primaryNofs = FindPrimaryNofs(voiceDir);
+                if (!string.IsNullOrEmpty(primaryNofs) && !IsJsonFile(primaryNofs) && !IsFlatEnvelope(primaryNofs)) {
+                    try {
+                        using var nofs = SynthVNofsContainer.Open(primaryNofs);
+                        var roles = nofs.ReadModelRoles();
+                        if (IsSv1LiteRoles(roles, nofs)) return SynthVBankFormat.SynthV1Lite;
+                        if (IsR2StandardRoles(roles)) return SynthVBankFormat.SynthV1Standard;
+                    } catch { /* fall through */ }
+                }
+                return SynthVBankFormat.SynthV1Container;
             }
             if (File.Exists(Path.Combine(voiceDir, "voice.json"))) {
                 return SynthVBankFormat.SynthV2Document;
@@ -1148,21 +1231,27 @@ namespace OpenUtau.Core.SynthV {
             SynthVVoice manifest;
             bool isSv1Container = false;
             bool isR2Standard = false;
+            bool isSv1Lite = false;
             try {
                 using var nofs = SynthVNofsContainer.Open(voiceFile);
                 var roles = nofs.ReadModelRoles();
                 isSv1Container = roles.ContainsKey("model_duration")
                     && roles.ContainsKey("model_timbre_pred")
                     && roles.ContainsKey("model_vocoder")
+                    && roles["model_vocoder"].Length > 0
                     && nofs.Has("f0model-dds");
                 if (!isSv1Container) {
-                    isR2Standard = IsR2StandardRoles(roles);
+                    isSv1Lite = IsSv1LiteRoles(roles, nofs);
+                    if (!isSv1Lite) {
+                        isR2Standard = IsR2StandardRoles(roles);
+                    }
                 }
             } catch {
                 isSv1Container = false;
                 isR2Standard = false;
+                isSv1Lite = false;
             }
-            if (!isSv1Container && !isR2Standard) {
+            if (!isSv1Container && !isR2Standard && !isSv1Lite) {
                 zip.Dispose();
                 return await ExtractSfpkAsync(svpkPath, targetDir, progress, cancellationToken);
             }
@@ -1182,7 +1271,7 @@ namespace OpenUtau.Core.SynthV {
                     Language = language,
                     Phoneset = phoneset,
                     Version = !string.IsNullOrWhiteSpace(version) ? version : versionString,
-                    Format = isR2Standard ? "sv1-std" : string.Empty,
+                    Format = isSv1Lite ? "sv1-lite" : (isR2Standard ? "sv1-std" : string.Empty),
                     Container = "voice.nofs",
                 };
                 if (meta.TryGetValue(".multi", out var multi)) {
@@ -1527,6 +1616,9 @@ namespace OpenUtau.Core.SynthV {
                         F0 = roleIds.GetValueOrDefault("f0"),
                     };
                     ApplyFlatMetadata(jsonManifest, nofsJson);
+                    if (IsSharedModelBundleConfig(nofsJson, 0)) {
+                        jsonManifest.IsSharedModelBundle = true;
+                    }
 
                     WriteOpenSvDocument(targetDir, jsonManifest, roleIds, nofsJson);
                     File.WriteAllText(existingVoiceJson, JsonConvert.SerializeObject(jsonManifest, Formatting.Indented), Encoding.UTF8);
@@ -1672,6 +1764,28 @@ namespace OpenUtau.Core.SynthV {
         /// generates opensv-voice.json (preserving all speaker/style embeddings) and voice.json.
         /// Returns the resulting SynthVVoice manifest, or null if <paramref name="dir"/> is not a SynthV directory.
         /// </summary>
+        public static bool IsSv1LiteRoles(Dictionary<string, byte[]> roles, SynthVNofsContainer nofs) {
+            if (!roles.TryGetValue("model_duration", out var durKey) || durKey.Length == 0 || !nofs.Has(durKey)) {
+                return false;
+            }
+            if (!roles.TryGetValue("model_timbre_pred", out var timKey) || timKey.Length == 0 || !nofs.Has(timKey)) {
+                return false;
+            }
+            if (!nofs.Has("f0model-dds") && !nofs.Has("f0model-dds2") && !nofs.Has("f0model-dds3")) {
+                return false;
+            }
+            bool hasNeuralVocoder = roles.TryGetValue("model_vocoder", out var vocKey)
+                && vocKey.Length > 0 && nofs.Has(vocKey);
+            if (hasNeuralVocoder) return false;
+            string durArch = roles.TryGetValue("model_duration_arch", out var da)
+                ? Encoding.UTF8.GetString(da).TrimEnd('\0') : string.Empty;
+            string timArch = roles.TryGetValue("model_timbre_arch", out var ta)
+                ? Encoding.UTF8.GetString(ta).TrimEnd('\0') : string.Empty;
+            return string.Equals(timArch, "dds", StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(durArch, "gen2", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(durArch, "gen2a", StringComparison.OrdinalIgnoreCase));
+        }
+
         public static bool IsR2StandardRoles(Dictionary<string, byte[]> roles) {
             if (!roles.TryGetValue("ac_ext", out var acBytes) || !roles.TryGetValue("voc_ext", out var vocBytes)) {
                 return false;
@@ -1930,7 +2044,8 @@ namespace OpenUtau.Core.SynthV {
                         using var nofs = SynthVNofsContainer.Open(primaryNofs);
                         var meta = nofs.ReadMetadata();
                         var roles = nofs.ReadModelRoles();
-                        bool isR2Standard = IsR2StandardRoles(roles);
+                        bool isSv1Lite = IsSv1LiteRoles(roles, nofs);
+                        bool isR2Standard = !isSv1Lite && IsR2StandardRoles(roles);
                         var nofsManifest = new SynthVVoice {
                             Name = !string.IsNullOrWhiteSpace(display) && display != dirLeaf
                                 ? display
@@ -1939,7 +2054,7 @@ namespace OpenUtau.Core.SynthV {
                             Language = !string.IsNullOrWhiteSpace(language) ? language : meta.GetValueOrDefault(".language", languages.FirstOrDefault() ?? "japanese"),
                             Phoneset = !string.IsNullOrWhiteSpace(phoneset) ? phoneset : meta.GetValueOrDefault(".phoneset", "romaji"),
                             Version = !string.IsNullOrWhiteSpace(version) ? version : meta.GetValueOrDefault(".version", string.Empty),
-                            Format = isR2Standard ? "sv1-std" : string.Empty,
+                            Format = isSv1Lite ? "sv1-lite" : (isR2Standard ? "sv1-std" : string.Empty),
                             Container = relNofs,
                             SupportLanguages = languages,
                         };

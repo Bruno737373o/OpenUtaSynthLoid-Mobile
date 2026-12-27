@@ -8,6 +8,7 @@ ABI v3 preserves all ABI v2 entry points (`rvx_set_duration_directory`, `rvx_ren
 - `rvx_free_string` and `rvx_list_vocal_modes_json` for embedded vocal-mode discovery.
 - `rvx_predict_pitch_json` for fast Duration+Pitch contour preview (`LoadRenderedPitch`).
 - `rvx_render_r2_std_json` for SynthV 1 Standard (`LCOD72`/`LLSM`) NOFS voicebanks using shared `clf-data` and `f0.dnni`.
+- Native SynthV 1 AI Lite (`.type = "mu"`, `model_duration_arch = "gen2"`, `model_timbre_arch = "dds"`, empty `model_vocoder`, e.g. `Kasane Teto (Lite)`) synthesis via `rvx_render_phrase_json_v2` and `rvx_predict_pitch_json`, combining gen2 duration (`_pdcnv2`/`_durfv1`), v0 DDS F0 (`_ddfgv0`/`_f0dsv0`/`_ff0pv1`), DDS timbre, and parametric LLSM `p3` vocoding resampled to 48 kHz.
 
 Build with Rust 1.99.0, NDK 30.0.16248370, and Android API 29 or later. Set `CC`, `AR` and the Cargo target linker to the NDK compiler and `llvm-ar` appropriate for each target. For `aarch64-linux-android` use `aarch64-linux-android29-clang`; for `x86_64-linux-android` use `x86_64-linux-android29-clang`. Set `CARGO_TARGET_<TARGET>_RUSTFLAGS` to `-C link-arg=-Wl,-z,max-page-size=16384`, then run:
 

@@ -14,6 +14,7 @@ namespace OpenUtau.Core.SynthV {
         Unknown,
         SynthV1Container,
         SynthV1Standard,
+        SynthV1Lite,
         SynthVFlat,
         SynthV2Document,
         SynthV2ModelFiles,

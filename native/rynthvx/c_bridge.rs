@@ -873,3 +873,89 @@ pub extern "C" fn rvx_render_r2_std_json(
     }
     ptr
 }
+
+#[cfg(test)]
+mod sv1_lite_tests {
+    use super::*;
+
+    #[test]
+    fn renders_teto_lite_sv1_ai_nofs_natively() {
+        let Some(svpk_env) = std::env::var_os("RVX_TETO_LITE_SVPK") else {
+            return;
+        };
+        let svpk = PathBuf::from(svpk_env);
+        if !svpk.is_file() {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let nofs_path = tmp.path().join("voice.nofs");
+        let status = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import sys,zipfile,io; d=open(sys.argv[1],'rb').read(); p=d.find(b'PK\\x03\\x04'); open(sys.argv[2],'wb').write(zipfile.ZipFile(io.BytesIO(d[p:])).read('voice.nofs'))",
+                svpk.to_str().unwrap(),
+                nofs_path.to_str().unwrap(),
+            ])
+            .status()
+            .expect("python3 extract");
+        assert!(status.success(), "failed to extract voice.nofs from svpk");
+
+        let dir_c = CString::new(tmp.path().to_str().unwrap()).unwrap();
+        let lang_c = CString::new("japanese").unwrap();
+        let score_json = r#"{
+            "start_seconds": 0.0,
+            "visible_begin_seconds": 0.0,
+            "visible_end_seconds": 2.4,
+            "notes": [
+                {"duration_seconds": 0.45, "leading_gap_seconds": 0.0, "pitch": 62.0, "kind": 0, "phones": [{"language":"japanese","token":"k"},{"language":"japanese","token":"a"}]},
+                {"duration_seconds": 0.45, "leading_gap_seconds": 0.0, "pitch": 64.0, "kind": 0, "phones": [{"language":"japanese","token":"s"},{"language":"japanese","token":"a"}]},
+                {"duration_seconds": 0.45, "leading_gap_seconds": 0.0, "pitch": 67.0, "kind": 0, "phones": [{"language":"japanese","token":"n"},{"language":"japanese","token":"e"}]},
+                {"duration_seconds": 0.65, "leading_gap_seconds": 0.0, "pitch": 69.0, "kind": 0, "phones": [{"language":"japanese","token":"t"},{"language":"japanese","token":"e"}]}
+            ]
+        }"#;
+        let score_c = CString::new(score_json).unwrap();
+
+        let mut pitch_len: usize = 0;
+        let mut pitch_frame_sec: f64 = 0.0;
+        let mut pitch_start: f64 = 0.0;
+        let pitch_ptr = rvx_predict_pitch_json(
+            dir_c.as_ptr(),
+            score_c.as_ptr(),
+            lang_c.as_ptr(),
+            &mut pitch_len,
+            &mut pitch_frame_sec,
+            &mut pitch_start,
+        );
+        if pitch_ptr.is_null() {
+            let err = unsafe { CStr::from_ptr(rvx_last_error()) }.to_string_lossy().into_owned();
+            panic!("rvx_predict_pitch_json failed: {err}");
+        }
+        assert!(pitch_len > 50, "expected >50 pitch frames, got {pitch_len}");
+        rvx_free_buffer(pitch_ptr, pitch_len);
+
+        let mut out_len: usize = 0;
+        let mut out_rate: u32 = 0;
+        let mut out_start: f64 = 0.0;
+        let ptr = rvx_render_phrase_json_v2(
+            dir_c.as_ptr(),
+            score_c.as_ptr(),
+            lang_c.as_ptr(),
+            &mut out_len,
+            &mut out_rate,
+            &mut out_start,
+        );
+        if ptr.is_null() {
+            let err = unsafe { CStr::from_ptr(rvx_last_error()) }.to_string_lossy().into_owned();
+            panic!("rvx_render_phrase_json_v2 failed: {err}");
+        }
+        let samples = unsafe { std::slice::from_raw_parts(ptr, out_len) };
+        let rms = (samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>() / samples.len().max(1) as f64).sqrt();
+        let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        eprintln!("TETO LITE RENDER OK: samples={out_len} rate={out_rate} start={out_start:.4} rms={rms:.5} peak={peak:.5}");
+        assert!(out_len > 48000, "expected >1s of audio, got {out_len}");
+        assert_eq!(out_rate, 48000);
+        assert!(samples.iter().all(|s| s.is_finite()), "non-finite samples");
+        assert!(rms > 0.01, "expected audible RMS > 0.01, got {rms}");
+        rvx_free_buffer(ptr, out_len);
+    }
+}

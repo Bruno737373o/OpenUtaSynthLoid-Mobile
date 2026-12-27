@@ -57,7 +57,8 @@ namespace OpenUtauMobile.ViewModels
             Path.GetExtension(path).ToLowerInvariant() is
                 ".svpk" or ".svpk2" or ".sfpk" or ".dnni" or ".nofs" or
                 ".ddb" or ".ddi" or ".vvd" or ".vdb" or ".v4db" or ".v5db" or
-                ".v6" or ".v6db" or ".vvoice" or ".v6voice" or ".vbank" or ".vmanifest";
+                ".v6" or ".v6db" or ".vvoice" or ".v6voice" or
+                ".v7" or ".v7db" or ".v7voice" or ".vtb2" or ".vbank" or ".vmanifest";
 
         public bool IsArchive => installer.IsArchive && !IsDirectPackageExtension(ArchiveFilePath);
         public Encoding[] Encodings { get; } =
@@ -369,6 +370,7 @@ namespace OpenUtauMobile.ViewModels
             if (installer.Id == "builtin:vocaloid-pkg")
             {
                 if (ext == ".vmanifest") return (fallbackName, "Vocaloid 7 (metadata)");
+                if (ext is ".v7" or ".v7db" or ".v7voice" or ".vtb2") return (fallbackName, "Vocaloid 7");
                 bool isV6 = ext is ".v5db" or ".v6" or ".v6db" or ".vvoice" or ".v6voice" or ".vbank" or ".onnx";
                 return (fallbackName, isV6 ? "Vocaloid 6" : "Vocaloid 4");
             }
