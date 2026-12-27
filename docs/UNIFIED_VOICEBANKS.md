@@ -1,4 +1,16 @@
-# OpenUtaSynthLoid Unified Mobile 2.0.21
+# OpenUtaSynthLoid Unified Mobile 2.0.22
+
+## Compatibilidade com pacotes OpenUTAU++ (2.0.22)
+
+Referência: [OpenUTAU++](https://github.com/aish22811-art/OpenUTAU-Plus-Plus), revisão `ba5aa83` (v0.3.0.0). A importação direta de `.vmanifest` e `.vtb2` agora preserva os modelos locais de timbre (`.vtb2`), pitch (`.vpit`) e duração (`.vtmg`) indicados por `NModelName`, `PModelName` e `TModelName`, além dos arquivos com o mesmo nome base. A seleção de `.vtb2` também preserva sua `.vmanifest` correspondente, quando disponível.
+
+Para bancos com modelos compartilhados ou arquivos armazenados em diretórios diferentes, importe o ZIP contendo a estrutura completa `VoiceBank/` e `Model/`. O OpenUTAU++ usa um host Windows para bancos V3/V4/V5 instalados no VOCALOID e oferece um motor experimental OpenV6 para bancos personalizados TrainV6. A compilação experimental de `openv6_native.so` a partir da revisão citada foi bem-sucedida com NDK r30 para `arm64-v8a` e `x86_64`, com todos os segmentos ELF LOAD alinhados a `0x4000`. A biblioteca experimental ainda não integra o APK: não havia bancos TrainV6 de teste nos arquivos locais, e a seleção do speaker e a síntese precisam de validação real com seus modelos originais. Os bancos sem suporte de inferência continuam silenciosos.
+
+A suíte unificada passou de 70 para 72 testes aprovados, incluindo os dois casos de importação direta e preservação dos modelos associados. Nenhum dispositivo Android estava conectado via ADB durante a validação. A suíte CTest do OpenV6 em Linux teve 3 testes aprovados, 7 ignorados por falta de dados externos e 1 falha (`test_speakers`, segfault após detectar tabela de speakers vazia em `V6Speakers.json`).
+
+O OpenV7 dessa revisão não pôde ser configurado pelo CMake: faltam o diretório `tests/`, os cabeçalhos e vários arquivos C++ listados pelo próprio `CMakeLists.txt`.
+
+O APK universal `2.0.22` (BuildNumber `20022`, target API 37) foi validado com assinatura v2/v3, `zipalign -c -P 16 4` e alinhamento ELF LOAD mínimo `0x4000` nas 40 bibliotecas nativas (20 por ABI). Todos os motores anteriormente distribuídos estão presentes no pacote.
 
 Este aplicativo unifica `OpenUtaSynthLoid-Mobile`, `OpenSV-Flat` (OpenSV+ C ABI v3), `RynthVX` (Android ABI v3 com suporte nativo a SynthV 2 DNNI v3 + SynthV 1 AI Lite), `Vocaloid 4/6/7` (clean-room DSE/Daisy DDB/DDI com TD-PSOLA + WAV aberto), `UTAU` e `DiffSinger` (ONNX Runtime) em um único APK universal Android (`arm64-v8a` e `x86_64`, alinhado para páginas de 16 KB no Android 17 / API 37).
 
@@ -81,7 +93,7 @@ Para preservar a identidade vocal original de cada banco, o aplicativo **nunca**
 
 ```bash
 dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --verbosity minimal
-dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.21 -p:BuildNumber=20021
+dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.22 -p:BuildNumber=20022
 ```
 
 O APK `2.0.21` foi validado com 70/70 testes automatizados aprovados (incluindo verificação nativa real dos 94 bancos Flat 1.4 + `vocoder.zip`, `Kasane Teto (Lite)` SV1 AI Lite, `Kasane Teto AI 2` / `GUMI AI 2` / `Yi Xi 2` + `modelos de duração.zip` e `mikuv4p.zip`), `zipalign -c -P 16 4`, assinatura v2/v3 e bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB).

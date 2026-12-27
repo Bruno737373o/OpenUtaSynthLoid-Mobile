@@ -92,6 +92,33 @@ public sealed class UnifiedMobileIntegrationTests {
         }
     }
 
+    [Theory]
+    [InlineData("bank.vmanifest")]
+    [InlineData("bank.vtb2")]
+    public async Task VocaloidDirectInstaller_PreservesOnlyAssociatedModels(string selectedFile) {
+        string temp = TestFixtures.CreateTempDir("vocaloid_direct_models");
+        try {
+            File.WriteAllText(Path.Combine(temp, "bank.vmanifest"),
+                "BankName=\"Example\"\n[[VoiceType]]\nVoiceTypeName=\"Normal\"\nNModelName=\"voice\"\nPModelName=\"pitch\"\nTModelName=\"timing\"\n[[/VoiceType]]\n");
+            string[] expected = ["bank.vmanifest", "bank.vtb2", "voice.vtb2", "pitch.vpit", "timing.vtmg"];
+            foreach (string file in expected.Skip(1)) {
+                File.WriteAllBytes(Path.Combine(temp, file), [42]);
+            }
+            File.WriteAllBytes(Path.Combine(temp, "other.vtb2"), [99]);
+            string stage = Path.Combine(temp, "stage");
+            var installer = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:vocaloid-pkg");
+            await BuiltinSingerInstallTransaction.StagePayloadAsync(installer, Path.Combine(temp, selectedFile), "vocaloid",
+                Encoding.UTF8, Encoding.UTF8, stage, new Progress<(double, string)>(), CancellationToken.None);
+            var bank = Assert.Single(VocaloidBankReader.ScanDirectory(stage));
+            Assert.Equal("Example", bank.Name);
+            Assert.True(bank.LikelyProtected);
+            Assert.Equal(expected.OrderBy(x => x), Directory.GetFiles(bank.Directory).Select(Path.GetFileName).OrderBy(x => x));
+            Assert.Equal(new byte[] { 42 }, File.ReadAllBytes(Path.Combine(bank.Directory, "voice.vtb2")));
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
     [Fact]
     public async Task SynthVArchive_WithTwoWrappedPackages_PreservesBothSingers() {
         string temp = TestFixtures.CreateTempDir("synthv_wrapped_packages");

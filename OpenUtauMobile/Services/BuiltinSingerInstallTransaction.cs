@@ -303,8 +303,31 @@ namespace OpenUtauMobile.Services
 
             if (ext == ".vmanifest")
             {
+                await StageVocaloidManifestModelsAsync(source, bankDir, token);
                 progress.Report((70, fileName));
                 return;
+            }
+
+            if (ext == ".vtb2")
+            {
+                string directory = Path.GetDirectoryName(Path.GetFullPath(source))!;
+                string stem = Path.GetFileNameWithoutExtension(source);
+                string? manifestPath = Directory.EnumerateFiles(directory).FirstOrDefault(path =>
+                    Path.GetExtension(path).Equals(".vmanifest", StringComparison.OrdinalIgnoreCase)
+                    && Path.GetFileNameWithoutExtension(path).Equals(stem, PathComparison));
+                if (manifestPath != null)
+                {
+                    await CopyAsync(manifestPath, Path.Combine(bankDir, Path.GetFileName(manifestPath)), token);
+                    await StageVocaloidManifestModelsAsync(manifestPath, bankDir, token);
+                    progress.Report((70, fileName));
+                    return;
+                }
+                foreach (string companion in Directory.EnumerateFiles(directory).Where(path =>
+                    Path.GetFileNameWithoutExtension(path).Equals(stem, PathComparison)
+                    && Path.GetExtension(path).ToLowerInvariant() is ".vpit" or ".vtmg"))
+                {
+                    await CopyAsync(companion, Path.Combine(bankDir, Path.GetFileName(companion)), token);
+                }
             }
 
             bool isV7 = ext is ".v7" or ".v7db" or ".v7voice" or ".vtb2";
@@ -327,6 +350,40 @@ namespace OpenUtauMobile.Services
                 Encoding.UTF8);
 
             progress.Report((70, fileName));
+        }
+
+        /// <summary>按清单中的模型名保存同目录音色、音高和时长模型。</summary>
+        private static async Task StageVocaloidManifestModelsAsync(string manifestPath, string bankDir, CancellationToken token)
+        {
+            string directory = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string line in File.ReadLines(manifestPath))
+            {
+                token.ThrowIfCancellationRequested();
+                int equals = line.IndexOf('=');
+                if (equals <= 0) continue;
+                string key = line[..equals].Trim();
+                string name = line[(equals + 1)..].Trim().Trim('"');
+                if (string.IsNullOrWhiteSpace(name) || name.Contains('/') || name.Contains('\\') || name.Contains(':') || name is "." or "..") continue;
+                if (key.Equals("NModelName", StringComparison.OrdinalIgnoreCase)) names.Add(name + ".vtb2");
+                if (key.Equals("PModelName", StringComparison.OrdinalIgnoreCase)) names.Add(name + ".vpit");
+                if (key.Equals("TModelName", StringComparison.OrdinalIgnoreCase))
+                {
+                    names.Add(name + ".vtmg");
+                    names.Add(name + ".vtb2");
+                }
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(manifestPath);
+            foreach (string source in Directory.EnumerateFiles(directory))
+            {
+                string filename = Path.GetFileName(source);
+                string extension = Path.GetExtension(source).ToLowerInvariant();
+                if (!names.Contains(filename) && !(Path.GetFileNameWithoutExtension(source).Equals(stem, PathComparison)
+                    && extension is ".vtb2" or ".vpit" or ".vtmg")) continue;
+                string target = Path.Combine(bankDir, filename);
+                if (!File.Exists(target)) await CopyAsync(source, target, token);
+            }
         }
 
         /// <summary>Extracts a SynthV or Vocaloid archive without creating spurious UTAU character.txt/yaml files.</summary>
