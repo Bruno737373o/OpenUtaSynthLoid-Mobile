@@ -1,0 +1,42 @@
+diff --git a/src/synthesis/engine/pitch/assembly.rs b/src/synthesis/engine/pitch/assembly.rs
+index 5ba99f8..c28d359 100644
+--- a/src/synthesis/engine/pitch/assembly.rs
++++ b/src/synthesis/engine/pitch/assembly.rs
+@@ -78,11 +78,35 @@ fn assemble_rows(rows: &[(usize, f32, bool)], pitch: &[f32]) -> Result<Vec<f32>>
+         curve_origin += count;
+         seconds = next_seconds;
+     }
+-    for (value, weight) in accumulated.iter_mut().zip(weights) {
++    for ((value, weight), &predicted) in accumulated.iter_mut().zip(weights).zip(pitch) {
+         if !weight.is_finite() {
+             return Err(VoiceError::new("Invalid pitch assembly weight"));
+         }
+-        *value /= weight.max(0.000_01);
++        // Explicit score records may have no editor note ID. Preserve their
++        // original model prediction instead of producing MIDI zero.
++        *value = if weight > 0.000_01 { *value / weight } else { predicted };
+     }
+     Ok(accumulated)
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn explicit_score_without_note_ids_preserves_predicted_pitch() {
++        let prediction = [60.0, 60.25, 64.0, 63.9];
++        let rows = [(2, 60.0, false), (2, 64.0, false)];
++        assert_eq!(assemble_rows(&rows, &prediction).unwrap(), prediction);
++    }
++
++    #[test]
++    fn uncovered_context_preserves_model_prediction() {
++        let context = NOTE_CONTEXT_FRAMES;
++        let rows = [(context * 2, 60.0, false), (4, 64.0, true)];
++        let prediction = vec![63.5; context * 2 + 4];
++        let actual = assemble_rows(&rows, &prediction).unwrap();
++        assert!((actual[0] - 63.5).abs() < 0.001);
++        assert!((actual[context * 2] - 63.5).abs() < 0.001);
++    }
++}

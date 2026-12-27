@@ -37,6 +37,29 @@ public sealed class UnifiedV2021VoicebankTests {
         return ((float)Math.Sqrt(sumSq / samples.Length), peak);
     }
 
+    private static double PitchPeriodicity(ReadOnlySpan<float> samples, int midi) {
+        const int rate = 44100;
+        const double toleranceSemitones = 1.5;
+        double frequency = 440 * Math.Pow(2, (midi - 69) / 12.0);
+        int firstLag = (int)(rate / (frequency * Math.Pow(2, toleranceSemitones / 12)));
+        int lastLag = (int)(rate / (frequency * Math.Pow(2, -toleranceSemitones / 12)));
+        double mean = 0;
+        foreach (float sample in samples) mean += sample;
+        mean /= samples.Length;
+        double energy = 0;
+        foreach (float sample in samples) energy += (sample - mean) * (sample - mean);
+        if (energy < 1e-12) return 0;
+        double best = -1;
+        for (int lag = firstLag; lag <= lastLag; lag++) {
+            double cross = 0;
+            for (int i = 0; i + lag < samples.Length; i++) {
+                cross += (samples[i] - mean) * (samples[i + lag] - mean);
+            }
+            best = Math.Max(best, cross / energy);
+        }
+        return best;
+    }
+
     private static bool IsOpenSvAvailable() {
         try {
             return SynthVNative.ApiVersion() >= 3;
@@ -351,12 +374,24 @@ public sealed class UnifiedV2021VoicebankTests {
                     Assert.Equal(SynthVBankFormat.SynthV2ResourceArchive, singer.BankFormat);
                     Assert.NotEmpty(RynthVNative.GetRevisionDirectories(singer));
 
+                    // Exercise actual voiced Japanese vowels with different target pitches.
+                    int[] tones = [60, 64, 62];
                     var phrase = TestFixtures.CreateRenderPhrase(singer, renderer,
-                        ("a", 0, 480, 60), ("i", 480, 480, 64));
-                    var result = await renderer.Render(phrase, new Progress(1), 0, new CancellationTokenSource());
+                        ("あ", 0, 480, tones[0]), ("い", 480, 480, tones[1]), ("う", 960, 480, tones[2]));
+                    using var cancellation = new CancellationTokenSource();
+                    var result = await renderer.Render(phrase, new Progress(1), 0, cancellation);
                     var (rms, peak) = ComputeAudioStats(result.samples);
-                    Assert.True(result.samples.Length > 15000 && rms > 0.005f && peak > 0.02f,
+                    Assert.True(result.samples.Length >= 66149 && result.samples.All(float.IsFinite) && rms > 0.005f && peak > 0.02f,
                         $"SV2 native render failed for {singer.Name}: len={result.samples.Length}, rms={rms:F5}, peak={peak:F5}");
+
+                    // A non-silent output alone can be predominantly noise. Check the actual
+                    // waveform's periodicity near the expected pitch in each sustained vowel.
+                    for (int i = 0; i < tones.Length; i++) {
+                        int offset = (int)Math.Round((0.2 + i * 0.5 + result.leadingMs / 1000.0) * 44100);
+                        double periodicity = PitchPeriodicity(result.samples.AsSpan(offset, 4410), tones[i]);
+                        Assert.True(periodicity >= 0.75,
+                            $"SV2 {singer.Name}, MIDI {tones[i]}: weak waveform pitch periodicity {periodicity:F3}");
+                    }
 
                     var pitch = renderer.LoadRenderedPitch(phrase);
                     Assert.NotNull(pitch);

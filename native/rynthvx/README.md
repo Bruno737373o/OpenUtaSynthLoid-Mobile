@@ -2,6 +2,8 @@
 
 The checked-in Android libraries were built from [rynthvx-android](https://github.com/Bruno737373o/rynthvx-android) commit `4a57cf67fc287dcd3d03ac18237d8912e0670308` (RynthVX 1.3.0) with ABI v3 extensions on top of `android-abi-v2.patch`. To reproduce the ABI v3 build from that checkout, copy `c_bridge.rs` into `src/c_bridge.rs` and `duration_models.rs` into `src/synthesis/duration_models.rs`, and mark `std_phonemes` (`src/synthesis/mod.rs`), `models` (`src/synthesis/engine/mod.rs`), and `pitch_track` (`src/synthesis/engine/models.rs`) as `pub(crate)`.
 
+Apply `pitch-assembly-fix.patch` to the RynthVX source after the ABI v3 changes. It preserves the model's pitch at frames without an editor note ID or weighted note curve, preventing a constant MIDI-zero (8.18 Hz) excitation in explicit mobile scores.
+
 ABI v3 preserves all ABI v2 entry points (`rvx_set_duration_directory`, `rvx_render_phrase_json_v2`, `rvx_free_buffer`, `rvx_last_error`) and adds:
 - Dynamic runtime updates to `rvx_set_duration_directory` (`RwLock` backing).
 - `MobileRenderEnvelope` support in `rvx_render_phrase_json_v2` (backwards-compatible with bare `ExplicitScore`) for 5 ms `pitch_midi_5ms`, `pitch_delta_cents_5ms`, `breathiness_5ms`, `gender_5ms`, `tension_5ms`, `voicing_5ms`, `tone_shift_5ms`, and `vocal_mode_curves_5ms`.

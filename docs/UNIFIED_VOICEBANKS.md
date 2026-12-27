@@ -51,6 +51,12 @@ Este aplicativo unifica `OpenUtaSynthLoid-Mobile`, `OpenSV-Flat` (OpenSV+ C ABI 
 | **Vocaloid 7 (V7)** | `.vmanifest`, `.v7`, `.v7db`, `.v7voice`, `.vtb2`, `v7voice.json`, `vocaloid7.json`, `dvqm.dat`, Daisy `.ddi`+`.ddb`, WAV aberto | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid7.so` (C ABI v1 `v7_*` + Daisy TD-PSOLA + WAV aberto) | **Seleção direta de arquivos V7 adicionada na UI** (`.v7`, `.v7db`, `.v7voice`, `.vtb2`) + Daisy `.ddi`+`.ddb` e WAV aberto sintetizando nativamente via `libvocaloid7.so`; bancos `.vtb2` criptografados permanecem silenciosos (`mode=unavailable`, sem substituição artificial). |
 | **UTAU & DiffSinger** | `character.txt`/`oto.ini`, `dsconfig.yaml`/ONNX, `.zip/.uar` | `builtin:utau` / `builtin:diffsinger` | `libworldline.so` + `libonnxruntime.so` (1.29.0) | **Validados**: `libworldline.so` e `libonnxruntime.so` `1.29.0` integrados ao APK universal 16 KB aligned. |
 
+## Correção SynthV2 da versão 2.0.25
+
+A montagem de pitch do RynthVX descartava os valores previstos quando não havia identificadores de notas do editor em partituras explícitas. O vocoder recebia MIDI 0 (8,1758 Hz) durante toda a frase. A correção conserva a saída original do modelo nos frames sem curva de nota ponderada.
+
+Validação com Kasane Teto AI 2, GUMI AI 2 e Yi Xi 2, usando três vogais japonesas e notas MIDI 60, 64 e 62. Após a correção, os nove trechos de áudio apresentaram periodicidade entre 0,83 e 0,97 próximo ao pitch esperado. O teste automatizado exige periodicidade mínima de 0,75 e verifica também áudio finito.
+
 ## Validação de áudio da versão 2.0.24
 
 - Conversão de taxa de amostragem do SynthV por sinc com filtro antialiasing, mantendo duração e alinhamento das notas. O teste de regressão verifica um tom de 1 kHz, a rejeição de um tom de 23,5 kHz na conversão de 48 para 44,1 kHz e a posição de um impulso.
@@ -124,7 +130,7 @@ Para preservar a identidade vocal original de cada banco, o aplicativo **nunca**
 
 ```bash
 dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --verbosity minimal
-dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.24 -p:BuildNumber=20024
+dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.25 -p:BuildNumber=20025
 ```
 
 O APK `2.0.21` foi validado com 70/70 testes automatizados aprovados (incluindo verificação nativa real dos 94 bancos Flat 1.4 + `vocoder.zip`, `Kasane Teto (Lite)` SV1 AI Lite, `Kasane Teto AI 2` / `GUMI AI 2` / `Yi Xi 2` + `modelos de duração.zip` e `mikuv4p.zip`), `zipalign -c -P 16 4`, assinatura v2/v3 e bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB).
