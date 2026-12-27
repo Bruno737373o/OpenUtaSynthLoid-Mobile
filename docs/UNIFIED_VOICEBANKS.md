@@ -51,6 +51,13 @@ Este aplicativo unifica `OpenUtaSynthLoid-Mobile`, `OpenSV-Flat` (OpenSV+ C ABI 
 | **Vocaloid 7 (V7)** | `.vmanifest`, `.v7`, `.v7db`, `.v7voice`, `.vtb2`, `v7voice.json`, `vocaloid7.json`, `dvqm.dat`, Daisy `.ddi`+`.ddb`, WAV aberto | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid7.so` (C ABI v1 `v7_*` + Daisy TD-PSOLA + WAV aberto) | **Seleção direta de arquivos V7 adicionada na UI** (`.v7`, `.v7db`, `.v7voice`, `.vtb2`) + Daisy `.ddi`+`.ddb` e WAV aberto sintetizando nativamente via `libvocaloid7.so`; bancos `.vtb2` criptografados permanecem silenciosos (`mode=unavailable`, sem substituição artificial). |
 | **UTAU & DiffSinger** | `character.txt`/`oto.ini`, `dsconfig.yaml`/ONNX, `.zip/.uar` | `builtin:utau` / `builtin:diffsinger` | `libworldline.so` + `libonnxruntime.so` (1.29.0) | **Validados**: `libworldline.so` e `libonnxruntime.so` `1.29.0` integrados ao APK universal 16 KB aligned. |
 
+## Validação de áudio da versão 2.0.24
+
+- Conversão de taxa de amostragem do SynthV por sinc com filtro antialiasing, mantendo duração e alinhamento das notas. O teste de regressão verifica um tom de 1 kHz, a rejeição de um tom de 23,5 kHz na conversão de 48 para 44,1 kHz e a posição de um impulso.
+- A auditoria dos 94 bancos Flat 1.4 com vocoders originais produziu áudio finito em todos os bancos em dois cenários de três notas: vogais em MIDI 60/64/67 e sílabas ou palavras no idioma padrão em MIDI 53/69/79. Foram 188 renderizações de 66.150 amostras cada, sem clipping ou silêncio. O pico máximo do segundo cenário foi 0,8202.
+- O pacote comercial Hatsune Miku V6 com arquivos originais VTB2, VPIT e VTMG e licença VOCALOID6 é identificado como V6. Sua síntese requer runtime licenciado compatível, ainda indisponível neste projeto.
+- No Moto G54 5G (Android API 37, ARM64, páginas de 4 KB), a versão de validação 2.0.23 exportou WAV estéreo de 44,1 kHz com Miku V4P (RMS 0,07959) e Kasane Teto Flat (RMS 0,04785). O teste utilizou exportação de arquivos sem reprodução.
+
 ## Principais novidades da versão 2.0.21
 
 1. **Síntese nativa de SynthV 1 AI Lite (`Kasane Teto (Lite)`) no `RynthVX` (`librynthvx.so`, `arm64-v8a` + `x86_64`, 16 KB aligned)**:
@@ -117,7 +124,7 @@ Para preservar a identidade vocal original de cada banco, o aplicativo **nunca**
 
 ```bash
 dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --verbosity minimal
-dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.23 -p:BuildNumber=20023
+dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.24 -p:BuildNumber=20024
 ```
 
 O APK `2.0.21` foi validado com 70/70 testes automatizados aprovados (incluindo verificação nativa real dos 94 bancos Flat 1.4 + `vocoder.zip`, `Kasane Teto (Lite)` SV1 AI Lite, `Kasane Teto AI 2` / `GUMI AI 2` / `Yi Xi 2` + `modelos de duração.zip` e `mikuv4p.zip`), `zipalign -c -P 16 4`, assinatura v2/v3 e bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB).

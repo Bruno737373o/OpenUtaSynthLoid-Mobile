@@ -33,6 +33,7 @@ namespace OpenUtau.Core.Vocaloid {
         public bool LikelyProtected { get; init; }
         public bool IsTrainV6Package { get; init; }
         public string? TrainV6Diagnostic { get; init; }
+        public bool RequiresVocaloidRuntime { get; init; }
     }
 
     public static class VocaloidBankReader {
@@ -155,11 +156,26 @@ namespace OpenUtau.Core.Vocaloid {
                 bool hasV4Binary = allFiles.Any(f => V4Extensions.Contains(Path.GetExtension(f)));
                 bool hasV6Binary = allFiles.Any(f => V6Extensions.Contains(Path.GetExtension(f)));
                 bool hasV7Binary = allFiles.Any(f => V7Extensions.Contains(Path.GetExtension(f)));
+                bool hasExplicitV7Binary = allFiles.Any(f => V7Extensions.Contains(Path.GetExtension(f))
+                    && !Path.GetExtension(f).Equals(".vtb2", StringComparison.OrdinalIgnoreCase));
                 bool hasV4Manifest = V4ManifestFiles.Any(rootFileNames.Contains);
                 bool hasV6Manifest = V6ManifestFiles.Any(rootFileNames.Contains);
                 bool hasV7Manifest = V7ManifestFiles.Any(rootFileNames.Contains);
                 bool hasGenericManifest = GenericManifestFiles.Any(rootFileNames.Contains);
                 bool hasForeignMarker = ForeignBankMarkers.Any(rootFileNames.Contains);
+
+                // VOCALOID6 和 7 共用 .vtb2 后缀；通过版本明确的许可文件和模型目录识别商业 V6 声库。
+                var modelFiles = allFiles.Where(f => Path.GetExtension(f).Equals(".vtb2", StringComparison.OrdinalIgnoreCase)).ToList();
+                var v6Licenses = allFiles.Where(f => Path.GetFileName(f).StartsWith("LICENSES_VOCALOID6_", StringComparison.OrdinalIgnoreCase)).ToList();
+                bool hasV6License = v6Licenses.Count > 0 && modelFiles.Count > 0;
+                bool commercialV6 = hasV6License && v6Licenses.Any(f => {
+                    string relative = Path.GetRelativePath(dir, f);
+                    return !relative.Contains(Path.DirectorySeparatorChar) || relative.StartsWith("EULA" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+                }) && modelFiles.Any(f => {
+                    string relative = Path.GetRelativePath(dir, f);
+                    return !relative.Contains(Path.DirectorySeparatorChar) || relative.StartsWith("Model" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+                });
+                if (hasV6License && !commercialV6) return false;
 
                 // If another engine owns this directory and there are no explicit Vocaloid files, skip it.
                 if (hasForeignMarker && !hasV4Binary && !hasV6Binary && !hasV7Binary && !hasV4Manifest && !hasV6Manifest && !hasV7Manifest && !hasGenericManifest) {
@@ -184,17 +200,28 @@ namespace OpenUtau.Core.Vocaloid {
                 bool hasOnnx = allFiles.Any(f => Path.GetExtension(f).Equals(".onnx", StringComparison.OrdinalIgnoreCase));
                 bool hasReadableDaisy = HasReadableDaisyPair(allFiles);
 
-                VocaloidBankFamily family = hasV7
+                bool explicitV6 = commercialV6 || (hasV6Manifest || meta.Family == VocaloidBankFamily.Vocaloid6)
+                    && !hasExplicitV7Binary && !hasV7Manifest;
+                VocaloidBankFamily family = explicitV6 ? VocaloidBankFamily.Vocaloid6 : hasV7
                     ? VocaloidBankFamily.Vocaloid7
                     : (hasV6 ? VocaloidBankFamily.Vocaloid6 : VocaloidBankFamily.Vocaloid4);
-                bool likelyProtected = family switch {
+                bool likelyProtected = commercialV6 || (family switch {
                     VocaloidBankFamily.Vocaloid7 => !hasReadableDaisy && !hasWav && !hasOnnx,
-                    VocaloidBankFamily.Vocaloid6 => !hasOnnx && !hasWav,
+                    VocaloidBankFamily.Vocaloid6 => !hasReadableDaisy && !hasOnnx && !hasWav,
                     _ => !hasWav && !hasReadableDaisy,
-                };
+                });
 
                 string fullDir = Path.GetFullPath(dir);
                 if (!seen.Add(fullDir)) return true;
+
+                if (commercialV6) {
+                    var modelFolders = modelFiles.Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    if (string.IsNullOrWhiteSpace(meta.Name) && modelFolders.Count == 1)
+                        meta.Name = Path.GetFileName(modelFolders[0]) ?? string.Empty;
+                    if (meta.Speakers.Count == 0)
+                        meta.Speakers = [.. modelFiles.Select(Path.GetFileNameWithoutExtension).Where(name => !string.IsNullOrWhiteSpace(name))
+                            .Select(name => name!).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.OrdinalIgnoreCase)];
+                }
 
                 results.Add(new VocaloidBankInfo {
                     Name = !string.IsNullOrWhiteSpace(meta.Name) ? meta.Name : Path.GetFileName(fullDir),
@@ -220,6 +247,7 @@ namespace OpenUtau.Core.Vocaloid {
                     HasOpenWavs = hasWav,
                     HasOpenOnnx = hasOnnx,
                     HasReadableDaisyDb = hasReadableDaisy,
+                    RequiresVocaloidRuntime = commercialV6,
                     LikelyProtected = likelyProtected,
                 });
                 return true;

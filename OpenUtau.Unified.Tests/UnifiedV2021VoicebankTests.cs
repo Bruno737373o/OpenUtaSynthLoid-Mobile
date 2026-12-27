@@ -245,30 +245,30 @@ public sealed class UnifiedV2021VoicebankTests {
             Assert.True(failedBanks.Count == 0,
                 $"Expected 94/94 Flat 1.4 banks ready with original vocoders, failures: {string.Join("; ", failedBanks.Take(10))}");
 
-            // Synthesize representative banks across all previously missing vocoder groups if libopensv_native.so is loaded.
+            // Exercise every original bank across its default language and a wide pitch range.
             if (IsOpenSvAvailable()) {
-                string[] targets = {
-                    "ANRI Arcane",
-                    "GUMI",
-                    "Kasane Teto",
-                    "Ritchy",
-                    "POPY",
-                    "AVER",
-                    "Muxin",
-                    "miki",
-                };
                 var renderer = new SynthVRenderer();
-                foreach (string target in targets) {
-                    var singer = singers.FirstOrDefault(s =>
-                        string.Equals(s.Name, target, StringComparison.OrdinalIgnoreCase))
-                        ?? singers.FirstOrDefault(s => s.Name.Contains(target, StringComparison.OrdinalIgnoreCase));
-                    Assert.True(singer != null, $"Target Flat 1.4 singer '{target}' not found in [{string.Join(", ", singers.Select(s => s.Name).Take(20))}...]");
-                    var phrase = TestFixtures.CreateRenderPhrase(singer!, renderer,
-                        ("あ", 0, 480, 60), ("い", 480, 480, 64), ("う", 960, 480, 67));
-                    var result = await renderer.Render(phrase, new Progress(1), 0, new CancellationTokenSource());
-                    var (rms, peak) = ComputeAudioStats(result.samples);
-                    Assert.True(result.samples.Length > 20000 && rms > 0.005f && peak > 0.02f,
-                        $"Flat 1.4 native render failed for {singer!.Name}: len={result.samples.Length}, rms={rms:F5}, peak={peak:F5}");
+                foreach (var singer in singers) {
+                    try {
+                        string[] lyrics = singer.DefaultLanguage switch {
+                            "english" => ["cat", "sing", "blue"],
+                            "mandarin" => ["ma", "shi", "guo"],
+                            "cantonese" => ["maa1", "si1", "gwok3"],
+                            "korean" => ["마", "시", "구"],
+                            "spanish" or "portuguese" => ["ma", "si", "lu"],
+                            _ => ["ま", "し", "く"],
+                        };
+                        var phrase = TestFixtures.CreateRenderPhrase(singer, renderer,
+                            (lyrics[0], 0, 480, 53), (lyrics[1], 480, 480, 69), (lyrics[2], 960, 480, 79));
+                        using var cancellation = new CancellationTokenSource();
+                        var result = await renderer.Render(phrase, new Progress(1), 0, cancellation);
+                        var (rms, peak) = ComputeAudioStats(result.samples);
+                        Assert.InRange(result.samples.Length, 66150 - 441, 66150 + 441);
+                        Assert.True(result.samples.All(float.IsFinite) && rms > 0.005f && peak > 0.02f && peak < 0.999f,
+                            $"Flat 1.4 native render failed for {singer.Name}: len={result.samples.Length}, rms={rms:F5}, peak={peak:F5}");
+                    } finally {
+                        singer.FreeMemory();
+                    }
                 }
             }
         } finally {

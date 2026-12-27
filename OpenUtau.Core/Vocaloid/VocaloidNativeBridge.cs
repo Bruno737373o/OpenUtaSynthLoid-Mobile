@@ -293,6 +293,10 @@ namespace OpenUtau.Core.Vocaloid {
             out float[] samples,
             out string error) {
             samples = Array.Empty<float>();
+            if (VocaloidBankReader.InspectBankDirectory(bankDir)?.RequiresVocaloidRuntime == true) {
+                error = "Compatible licensed Vocaloid runtime unavailable.";
+                return false;
+            }
             var backend = PInvokeVocaloidBackend.Instance;
             IntPtr handle = backend.OpenVoice(family, bankDir, out error);
             if (handle == IntPtr.Zero) {

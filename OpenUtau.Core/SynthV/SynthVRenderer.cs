@@ -528,20 +528,26 @@ namespace OpenUtau.Core.SynthV {
             return output;
         }
 
-        // ── sample rate converter (linear interpolation) ──────────────────────
+        // ── sample rate converter ────────────────────────────────────────────
 
         public static float[] Resample(float[] src, int srcRate, int dstRate) {
             if (src.Length == 0 || srcRate <= 0 || dstRate <= 0 || srcRate == dstRate) return src;
             int dstLength = Math.Max(1, (int)((long)src.Length * dstRate / srcRate));
-            var dst = new float[dstLength];
-            double ratio = (double)(src.Length - 1) / Math.Max(1, dstLength - 1);
-            for (int i = 0; i < dstLength; i++) {
-                double pos = i * ratio;
-                int lo = (int)pos;
-                int hi = Math.Min(lo + 1, src.Length - 1);
-                double t = pos - lo;
-                dst[i] = (float)(src[lo] * (1.0 - t) + src[hi] * t);
+            if (src.Length == 1) {
+                var constant = new float[dstLength];
+                Array.Fill(constant, src[0]);
+                return constant;
             }
+            // 使用带限 sinc 重采样，防止高频混叠并保留音符时间。
+            var resampler = new NAudio.Dsp.WdlResampler();
+            resampler.SetMode(true, 2, true, 64, 32);
+            resampler.SetRates(srcRate, dstRate);
+            resampler.SetFeedMode(true);
+            int requested = resampler.ResamplePrepare(src.Length + 64, 1, out float[] buffer, out int offset);
+            Array.Copy(src, 0, buffer, offset, Math.Min(src.Length, requested));
+            var dst = new float[dstLength];
+            int written = resampler.ResampleOut(dst, 0, Math.Min(src.Length, requested), dstLength, 1);
+            if (written < dstLength) Array.Clear(dst, written, dstLength - written);
             return dst;
         }
 

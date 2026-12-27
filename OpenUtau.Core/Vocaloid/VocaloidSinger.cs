@@ -102,6 +102,10 @@ namespace OpenUtau.Core.Vocaloid {
         }
 
         private string BuildOtherInfo() {
+            if (BankInfo.RequiresVocaloidRuntime) {
+                return "Engine: VOCALOID6\nVoice models: " + string.Join(", ", BankInfo.Speakers)
+                    + "\nSynthesis: Compatible licensed runtime unavailable.";
+            }
             if (BankInfo.IsTrainV6Package) {
                 return "Engine: VOCALOID6 / OpenV6 (experimental)\nLanguage: " + BankInfo.Language
                     + "\nSynthesis: " + (BankInfo.TrainV6Diagnostic ?? "Original model files found; native inference is experimental.");

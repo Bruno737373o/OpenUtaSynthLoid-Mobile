@@ -19,6 +19,67 @@ using Xunit;
 namespace OpenUtau.Unified.Tests;
 
 public sealed class UnifiedMobileIntegrationTests {
+    [Fact]
+    public async Task LicensedV6ModelArchive_UsesV6FamilyAndKeepsVoiceModels() {
+        string temp = TestFixtures.CreateTempDir("licensed_v6_layout");
+        try {
+            string archivePath = Path.Combine(temp, "bank.zip");
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create)) {
+                foreach (string name in new[] {
+                    "Collection/MikuV6/EULA/HATSUNE MIKU V6/LICENSES_VOCALOID6_MIKU_ENG.txt",
+                    "Collection/MikuV6/Model/HATSUNE MIKU V6/VOICE_ORIGINAL.vtb2",
+                    "Collection/MikuV6/Model/HATSUNE MIKU V6/VOICE_ORIGINAL.vpit",
+                    "Collection/MikuV6/Model/HATSUNE MIKU V6/VOICE_SOFT.vtb2",
+                    "Collection/MikuV6/Model/HATSUNE MIKU V6/VOICE_SOFT.vpit",
+                }) {
+                    using var file = archive.CreateEntry(name).Open();
+                    file.WriteByte(42);
+                }
+            }
+            var installer = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:vocaloid");
+            string stage = Path.Combine(temp, "stage");
+            await BuiltinSingerInstallTransaction.StagePayloadAsync(installer, archivePath, "vocaloid", Encoding.UTF8, Encoding.UTF8,
+                stage, new Progress<(double, string)>(), CancellationToken.None);
+            var bank = Assert.Single(VocaloidBankReader.ScanDirectory(stage));
+            Assert.Equal(VocaloidBankFamily.Vocaloid6, bank.Family);
+            Assert.Equal("HATSUNE MIKU V6", bank.Name);
+            Assert.Equal(new[] { "VOICE_ORIGINAL", "VOICE_SOFT" }, bank.Speakers);
+            Assert.True(bank.RequiresVocaloidRuntime);
+            Assert.True(bank.LikelyProtected);
+            Assert.Empty(Directory.EnumerateFiles(stage, "character.txt", SearchOption.AllDirectories));
+            Assert.False(VocaloidNativeBridge.TryRenderPhrase(bank.Family, bank.Directory, "{}", out var samples, out var error));
+            Assert.Empty(samples);
+            Assert.Contains("licensed", error);
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
+    [Fact]
+    public async Task RealMikuV6Package_ImportsOriginalModelsWithoutChoosingV7Runtime() {
+        string source = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "MikuV6.zip");
+        if (!File.Exists(source)) return;
+        string temp = TestFixtures.CreateTempDir("real_mikuv6");
+        try {
+            var installer = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:vocaloid");
+            await BuiltinSingerInstallTransaction.StagePayloadAsync(installer, source, "vocaloid", Encoding.UTF8, Encoding.UTF8,
+                temp, new Progress<(double, string)>(), CancellationToken.None);
+            var bank = Assert.Single(VocaloidBankReader.ScanDirectory(temp));
+            Assert.Equal(VocaloidBankFamily.Vocaloid6, bank.Family);
+            Assert.True(bank.RequiresVocaloidRuntime);
+            Assert.Equal(new[] { "HATSUNE_MIKU_V6_ORIGINAL", "HATSUNE_MIKU_V6_SOFT" }, bank.Speakers);
+            Assert.Equal(2, Directory.EnumerateFiles(bank.Directory, "*.vtb2", SearchOption.AllDirectories).Count());
+            Assert.Equal(2, Directory.EnumerateFiles(bank.Directory, "*.vpit", SearchOption.AllDirectories).Count());
+            Assert.Equal(2, Directory.EnumerateFiles(bank.Directory, "*.vtmg", SearchOption.AllDirectories).Count());
+            using var singer = new VocaloidSinger(bank);
+            Assert.Contains("licensed runtime unavailable", singer.OtherInfo);
+            Assert.False(VocaloidNativeBridge.TryRenderPhrase(bank.Family, bank.Directory, "{}", out var samples, out var error));
+            Assert.Empty(samples);
+            Assert.Contains("licensed", error);
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
 
     [Fact]
     public void YamlExpressionGraph_RoundTripsCustomNodeParameters() {

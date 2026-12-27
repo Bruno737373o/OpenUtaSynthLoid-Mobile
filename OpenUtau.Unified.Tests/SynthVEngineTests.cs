@@ -14,6 +14,28 @@ using Xunit;
 namespace OpenUtau.Unified.Tests;
 
 public sealed class SynthVEngineTests {
+    [Fact]
+    public void SynthVResampler_RejectsOutOfBandAudioAndPreservesTimeline() {
+        const int sourceRate = 48000;
+        const int targetRate = 44100;
+        float[] Tone(double frequency) => Enumerable.Range(0, sourceRate)
+            .Select(i => (float)(0.5 * Math.Sin(2 * Math.PI * frequency * i / sourceRate))).ToArray();
+        double CentralRms(float[] data) => Math.Sqrt(data.Skip(1000).Take(data.Length - 2000).Average(s => (double)s * s));
+
+        float[] passband = SynthVRenderer.Resample(Tone(1000), sourceRate, targetRate);
+        float[] stopband = SynthVRenderer.Resample(Tone(23500), sourceRate, targetRate);
+        Assert.Equal(targetRate, passband.Length);
+        Assert.Equal(targetRate, stopband.Length);
+        Assert.InRange(CentralRms(passband), 0.33, 0.37);
+        Assert.True(CentralRms(stopband) < 0.06, $"Out-of-band tone aliases into output: RMS={CentralRms(stopband):F4}");
+
+        var impulse = new float[sourceRate];
+        impulse[sourceRate / 2] = 1;
+        float[] resampled = SynthVRenderer.Resample(impulse, sourceRate, targetRate);
+        int peakIndex = Array.IndexOf(resampled, resampled.Max());
+        Assert.InRange(peakIndex, targetRate / 2 - 2, targetRate / 2 + 2);
+    }
+
     private static byte[] MakeRoleDnni(string role) {
         string root = role switch {
             "duration" => "_pdwpv2",

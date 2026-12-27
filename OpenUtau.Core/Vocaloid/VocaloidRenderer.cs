@@ -77,6 +77,12 @@ namespace OpenUtau.Core.Vocaloid {
                     return result;
                 }
 
+                if (singer.BankInfo.RequiresVocaloidRuntime) {
+                    Log.Warning("VocaloidRenderer: compatible licensed runtime unavailable for {Name}", singer.Name);
+                    result.samples = new float[sampleCount];
+                    return result;
+                }
+
                 if (singer.Family == VocaloidBankFamily.Vocaloid7
                     && !singer.BankInfo.HasReadableDaisyDb
                     && !singer.BankInfo.HasOpenWavs) {
