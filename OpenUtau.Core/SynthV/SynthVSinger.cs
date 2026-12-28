@@ -23,7 +23,14 @@ namespace OpenUtau.Core.SynthV {
         public override string OtherInfo     => BuildOtherInfo();
         public override IList<string> Errors => errors;
         public override string Avatar        => avatarPath;
-        public override byte[] AvatarData    => avatarData;
+        public override byte[] AvatarData {
+            get {
+                if (avatarData == null && !string.IsNullOrEmpty(avatarPath)) {
+                    try { avatarData = File.ReadAllBytes(avatarPath); } catch { /* non-fatal */ }
+                }
+                return avatarData;
+            }
+        }
         public override string Portrait      => portraitPath;
         public override float PortraitOpacity => 1f;
 
@@ -405,6 +412,12 @@ namespace OpenUtau.Core.SynthV {
 
         public static string NormalizeLanguage(string? language) {
             string norm = (language ?? string.Empty).Trim().ToLowerInvariant();
+            foreach (string suffix in new[] { "-xsampa", "-arpabet", "-romaji" }) {
+                if (norm.EndsWith(suffix, StringComparison.Ordinal)) {
+                    norm = norm[..^suffix.Length];
+                    break;
+                }
+            }
             return norm switch {
                 "ja" or "jp" or "jpn" or "japanese" => "japanese",
                 "en" or "eng" or "english" => "english",
@@ -412,7 +425,8 @@ namespace OpenUtau.Core.SynthV {
                 "yue" or "zh-hk" or "cantonese" => "cantonese",
                 "es" or "spa" or "spanish" => "spanish",
                 "ko" or "kor" or "korean" => "korean",
-                "pt" or "pt-br" or "por" or "portuguese" => "portuguese",
+                "pt" or "pt-br" or "por" or "portuguese" or "portuguese-brazil"
+                    or "portuguese-brazil-xsampa" or "portuguese-xsampa" => "portuguese",
                 _ => string.IsNullOrEmpty(norm) ? "english" : norm,
             };
         }
@@ -421,11 +435,8 @@ namespace OpenUtau.Core.SynthV {
             var files = ImageFiles();
             foreach (string candidate in SynthVImageFiles.AvatarFileNames) {
                 if (!files.TryGetValue(candidate, out string? path)) continue;
-                try {
-                    avatarData = File.ReadAllBytes(path);
-                    avatarPath = path;
-                    return;
-                } catch { /* non-fatal */ }
+                avatarPath = path;
+                return;
             }
         }
 

@@ -43,7 +43,11 @@ namespace OpenUtau.Core.Vocaloid {
         public VocaloidSinger(VocaloidBankInfo bankInfo) {
             BankInfo = bankInfo ?? throw new ArgumentNullException(nameof(bankInfo));
             found = Directory.Exists(bankInfo.Directory);
-            Reload();
+            if (found) {
+                LoadBankInfo();
+            } else {
+                Reload();
+            }
         }
 
         // Vocaloid voicebanks do not use UTAU oto.ini; return dummy oto so host renders every note.
@@ -74,13 +78,18 @@ namespace OpenUtau.Core.Vocaloid {
             if (VocaloidBankReader.InspectBankDirectory(BankInfo.Directory) is { } refreshed) {
                 BankInfo = refreshed;
             }
-            if (BankInfo.TrainV6Diagnostic is { } diagnostic) errors.Add(diagnostic);
+            LoadBankInfo();
+        }
 
+        private void LoadBankInfo() {
+            if (BankInfo.TrainV6Diagnostic is { } diagnostic) errors.Add(diagnostic);
+            if (BankInfo.RequiresVocaloidRuntime) {
+                errors.Add("VOCALOID6 original models are present; a compatible licensed Android runtime is required for synthesis.");
+            }
             TryLoadImages();
             found = true;
             loaded = true;
         }
-
         public override byte[] LoadPortrait() {
             return string.IsNullOrEmpty(portraitPath) || !File.Exists(portraitPath)
                 ? null

@@ -51,6 +51,13 @@ Este aplicativo unifica `OpenUtaSynthLoid-Mobile`, `OpenSV-Flat` (OpenSV+ C ABI 
 | **Vocaloid 7 (V7)** | `.vmanifest`, `.v7`, `.v7db`, `.v7voice`, `.vtb2`, `v7voice.json`, `vocaloid7.json`, `dvqm.dat`, Daisy `.ddi`+`.ddb`, WAV aberto | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid7.so` (C ABI v1 `v7_*` + Daisy TD-PSOLA + WAV aberto) | **Seleção direta de arquivos V7 adicionada na UI** (`.v7`, `.v7db`, `.v7voice`, `.vtb2`) + Daisy `.ddi`+`.ddb` e WAV aberto sintetizando nativamente via `libvocaloid7.so`; bancos `.vtb2` criptografados permanecem silenciosos (`mode=unavailable`, sem substituição artificial). |
 | **UTAU & DiffSinger** | `character.txt`/`oto.ini`, `dsconfig.yaml`/ONNX, `.zip/.uar` | `builtin:utau` / `builtin:diffsinger` | `libworldline.so` + `libonnxruntime.so` (1.29.0) | **Validados**: `libworldline.so` e `libonnxruntime.so` `1.29.0` integrados ao APK universal 16 KB aligned. |
 
+## Compatibilidade e carregamento da versão 2.0.26
+
+- Os pacotes Camila e Thiago fornecidos possuem a revisão original 205, um arquivo `m` e um modelo DNNI v3 por banco. O importador conserva cada revisão e consulta o RynthVX para obter nome, idioma principal, idiomas adicionais e modos vocais da configuração original.
+- A fonetização em português brasileiro aceita dicas fonéticas explícitas, distingue vogais nasais e abertas, trata `lh`/`nh`, palatalização de `ti`/`di` e redução de vogais finais em palavras. A fonetização de texto com várias palavras e alguns casos de romaji também foi corrigida.
+- O cache RynthVX retém o banco preparado mais recente e invalida o conteúdo quando os arquivos do banco ou dos modelos de duração mudam. A leitura de metadados não requer preparação completa do motor. Avatares SynthV são carregados sob demanda.
+- Hatsune Miku V6 comercial continua com os modelos VTB2, VPIT e VTMG preservados. O aplicativo detecta e informa que a síntese requer um runtime licenciado compatível com Android; os instaladores Windows fornecidos não atendem a essa dependência.
+
 ## Correção SynthV2 da versão 2.0.25
 
 A montagem de pitch do RynthVX descartava os valores previstos quando não havia identificadores de notas do editor em partituras explícitas. O vocoder recebia MIDI 0 (8,1758 Hz) durante toda a frase. A correção conserva a saída original do modelo nos frames sem curva de nota ponderada.
@@ -130,7 +137,7 @@ Para preservar a identidade vocal original de cada banco, o aplicativo **nunca**
 
 ```bash
 dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --verbosity minimal
-dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -p:BuildUniversalApk=true -p:Version=2.0.25 -p:BuildNumber=20025
+dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -r android-arm64 -p:BuildUniversalApk=false -p:AndroidCreatePackagePerAbi=false -p:Version=2.0.26 -p:BuildNumber=20026
 ```
 
 O APK `2.0.21` foi validado com 70/70 testes automatizados aprovados (incluindo verificação nativa real dos 94 bancos Flat 1.4 + `vocoder.zip`, `Kasane Teto (Lite)` SV1 AI Lite, `Kasane Teto AI 2` / `GUMI AI 2` / `Yi Xi 2` + `modelos de duração.zip` e `mikuv4p.zip`), `zipalign -c -P 16 4`, assinatura v2/v3 e bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB).

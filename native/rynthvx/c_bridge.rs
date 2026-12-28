@@ -21,7 +21,7 @@ use crate::synthesis::{
     voice::{PreparedVoice, VoiceFamily, VoiceInventory},
 };
 
-static VOICE_CACHE: OnceLock<Mutex<HashMap<String, Arc<PreparedVoice>>>> = OnceLock::new();
+static VOICE_CACHE: OnceLock<Mutex<Option<CachedVoice>>> = OnceLock::new();
 static R2_STD_CACHE: OnceLock<Mutex<HashMap<String, NativeRenderer>>> = OnceLock::new();
 static LAST_ERROR: OnceLock<Mutex<CString>> = OnceLock::new();
 
@@ -254,26 +254,103 @@ fn set_error(msg: impl Into<String>) {
     }
 }
 
-fn load_or_get_voice(bank_dir: &str) -> Result<Arc<PreparedVoice>, String> {
-    let cache = VOICE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some(voice) = guard.get(bank_dir) {
-            return Ok(Arc::clone(voice));
+#[derive(PartialEq, Eq)]
+struct VoiceStamp {
+    bank: PathBuf,
+    duration: PathBuf,
+    files: Vec<(PathBuf, u64, std::time::SystemTime)>,
+}
+
+struct CachedVoice {
+    stamp: VoiceStamp,
+    voice: Arc<PreparedVoice>,
+}
+
+// Follow the model files used by the selected bank and shared duration pool.
+// File metadata is sufficient to invalidate normal installs and replacements.
+fn collect_model_stamps(path: &Path, files: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            collect_model_stamps(&entry.path(), files)?;
+        } else {
+            let metadata = entry.path().metadata()?;
+            if metadata.is_file() {
+                files.push((entry.path(), metadata.len(), metadata.modified()?));
+            }
         }
+    }
+    Ok(())
+}
+
+fn voice_stamp(bank_dir: &str) -> Option<VoiceStamp> {
+    let bank = Path::new(bank_dir).canonicalize().ok()?;
+    let duration = crate::synthesis::duration_models::directory().ok()?;
+    let mut files = Vec::new();
+    collect_model_stamps(&bank, &mut files).ok()?;
+    if duration.is_dir() {
+        collect_model_stamps(&duration, &mut files).ok()?;
+    }
+    files.sort();
+    Some(VoiceStamp { bank, duration, files })
+}
+
+fn load_or_get_voice(bank_dir: &str) -> Result<Arc<PreparedVoice>, String> {
+    let cache = VOICE_CACHE.get_or_init(|| Mutex::new(None));
+    let stamp = voice_stamp(bank_dir);
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(entry) = guard.as_ref()
+            && stamp.as_ref() == Some(&entry.stamp)
+        {
+            return Ok(Arc::clone(&entry.voice));
+        }
+        // Bound memory to the selected bank even when many singers are imported.
+        *guard = None;
     }
 
     let inv = VoiceInventory::load(Path::new(bank_dir)).map_err(|e| format!("{e:?}"))?;
     let voice = inv.prepare().map_err(|e| format!("{e:?}"))?;
 
-    if !voice.uses_independent_timing() && let Ok(mut guard) = cache.lock() {
-        guard.insert(bank_dir.to_string(), Arc::clone(&voice));
+    // Preparation can install a matching duration file in the selected bank.
+    // Capture the post-preparation inventory for the next phrase.
+    if let Some(stamp) = voice_stamp(bank_dir)
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = Some(CachedVoice { stamp, voice: Arc::clone(&voice) });
     }
     Ok(voice)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rvx_abi_version() -> u32 {
-    3
+    4
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rvx_describe_voice_json(bank_dir: *const c_char) -> *mut c_char {
+    if bank_dir.is_null() {
+        set_error("Null voice directory");
+        return std::ptr::null_mut();
+    }
+    let result = (|| -> Result<CString, String> {
+        let directory = unsafe { CStr::from_ptr(bank_dir) }.to_str().map_err(|e| e.to_string())?;
+        let inventory = VoiceInventory::load(Path::new(directory)).map_err(|e| e.to_string())?;
+        let config = inventory.configuration.as_ref().ok_or("Voice configuration is missing")?;
+        let description = serde_json::json!({
+            "name": config.name,
+            "vendor": config.vendor,
+            "version": config.version,
+            "default_language": config.default_language,
+            "supported_languages": config.supported_languages,
+            "styles": config.vocal_mode_names()
+        });
+        CString::new(description.to_string()).map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(json) => json.into_raw(),
+        Err(error) => { set_error(error); std::ptr::null_mut() }
+    }
 }
 
 #[unsafe(no_mangle)]

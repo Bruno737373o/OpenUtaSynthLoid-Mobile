@@ -1831,10 +1831,9 @@ namespace OpenUtau.Core.SynthV {
                 .ToList();
             if (versionDirs.Count == 0) return null;
 
-            foreach (string dnni in versionDirs.SelectMany(v => v.Dnnis)) {
-                byte[] header = ReadHead(dnni, 8);
-                if (header.Length < 8 || !IsDnniV3Header(header)) return null;
-            }
+            // 保留可用版本，避免一个损坏的修订导致整个声库无法导入。
+            versionDirs.RemoveAll(v => v.Dnnis.Any(dnni => !IsDnniV3Header(ReadHead(dnni, 8))));
+            if (versionDirs.Count == 0) return null;
 
             string dirLeaf = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             var manifest = new SynthVVoice {
@@ -1859,7 +1858,23 @@ namespace OpenUtau.Core.SynthV {
             foreach (var v in versionDirs) {
                 string metaPath = Path.Combine(v.Path, "meta.json");
                 string configPath = Path.Combine(v.Path, "configs.txt");
-                if (!File.Exists(metaPath) && !File.Exists(configPath)) continue;
+                if (!File.Exists(metaPath) && !File.Exists(configPath)) {
+                    // 仅含 m 的资源包通过原生引擎读取其真实声库配置。
+                    if (RynthVNative.TryDescribeRevision(v.Path, out var description)) {
+                        manifest.Name = (string?)description["name"] ?? manifest.Name;
+                        manifest.Vendor = (string?)description["vendor"] ?? manifest.Vendor;
+                        manifest.Version = (string?)description["version"] ?? v.Name;
+                        manifest.Language = SynthVSinger.NormalizeLanguage((string?)description["default_language"]);
+                        manifest.SupportLanguages = [.. (description["supported_languages"] as JArray ?? new JArray())
+                            .Values<string>().Where(lang => !string.IsNullOrWhiteSpace(lang))
+                            .Select(SynthVSinger.NormalizeLanguage).Distinct(StringComparer.OrdinalIgnoreCase)];
+                        manifest.Styles = [.. (description["styles"] as JArray ?? new JArray())
+                            .Values<string>().Where(name => !string.IsNullOrWhiteSpace(name))
+                            .Select(name => new SynthVStyle { Name = name! })];
+                        break;
+                    }
+                    continue;
+                }
                 manifest.Version = v.Name;
                 if (File.Exists(metaPath)) {
                     try {

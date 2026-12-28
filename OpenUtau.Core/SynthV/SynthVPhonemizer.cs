@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using OpenUtau.Api;
 using OpenUtau.Core.G2p;
 using OpenUtau.Core.Ustx;
@@ -42,7 +43,7 @@ namespace OpenUtau.Core.SynthV {
             Note? nextNeighbour,
             Note[] prevNeighbours) {
             var note = notes[0];
-            string raw = (note.lyric ?? string.Empty).Trim();
+            string raw = (note.lyric ?? string.Empty).Trim().Normalize(NormalizationForm.FormKC);
             if (string.IsNullOrEmpty(raw)) {
                 return MakeSimpleResult("sil");
             }
@@ -74,7 +75,9 @@ namespace OpenUtau.Core.SynthV {
                 || supportedLanguages.Any(l => string.Equals(l, "portuguese", StringComparison.OrdinalIgnoreCase));
             string effectiveLanguage = language;
             List<string> phonemes;
-            if (string.Equals(language, "portuguese", StringComparison.OrdinalIgnoreCase) && !nativePortuguese) {
+            if (!string.IsNullOrWhiteSpace(note.phoneticHint)) {
+                phonemes = [.. note.phoneticHint.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)];
+            } else if (string.Equals(language, "portuguese", StringComparison.OrdinalIgnoreCase) && !nativePortuguese) {
                 effectiveLanguage = "spanish";
                 phonemes = ConvertPortugueseToSpanishXSampa(lyric);
             } else {
@@ -102,12 +105,23 @@ namespace OpenUtau.Core.SynthV {
             string cleaned = lyric.Trim();
             if (string.IsNullOrEmpty(cleaned)) return new List<string> { "sil" };
 
-            // Allow raw space-separated phoneme input (e.g. "k a", "s t aa r")
-            if (cleaned.Contains(' ')) {
-                return cleaned.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+            string normalizedLanguage = SynthVSinger.NormalizeLanguage(language);
+            string[] words = cleaned.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length > 1) {
+                // 保留明确的音素输入，并逐词转换自然语言文本。
+                if (normalizedLanguage == "portuguese" && !words.All(PortuguesePhones.Contains)) {
+                    return [.. words.SelectMany(ConvertPortuguese)];
+                }
+                if (normalizedLanguage == "english" && !words.All(EnValidArpabet.Contains)) {
+                    return [.. words.SelectMany(ConvertEnglish)];
+                }
+                if (normalizedLanguage == "japanese" && words.Any(word => !JapanesePhones.Contains(word))) {
+                    return ConvertJapanese(string.Concat(words));
+                }
+                return [.. words];
             }
 
-            switch (SynthVSinger.NormalizeLanguage(language)) {
+            switch (normalizedLanguage) {
                 case "japanese":
                     return ConvertJapanese(cleaned);
                 case "mandarin":
@@ -186,6 +200,12 @@ namespace OpenUtau.Core.SynthV {
             var romajiOut = new List<string>();
             int pos = 0;
             while (pos < lower.Length) {
+                if (pos + 1 < lower.Length && lower[pos] == lower[pos + 1]
+                    && "bcdfghjklmpqrstvwxyz".Contains(lower[pos])) {
+                    romajiOut.Add("cl");
+                    pos++;
+                    continue;
+                }
                 if (lower[pos] == 'n' && pos + 1 < lower.Length && lower[pos + 1] == 'n') {
                     romajiOut.Add("N");
                     pos += (pos + 2 < lower.Length && "aiueoy".Contains(lower[pos + 2])) ? 1 : 2;
@@ -458,34 +478,64 @@ namespace OpenUtau.Core.SynthV {
         }
 
         private static List<string> ConvertPortuguese(string text) {
-            // Brazilian Portuguese G2P (SynthV Studio 2 PT-BR voices such as Thiago & Camila, plus Spanish fallback compatible).
-            string lower = text.Trim().ToLowerInvariant();
+            // 巴西葡语的鼻化、弱化和辅音规则；保留独立元音的发音。
+            string lower = text.Trim().Normalize(NormalizationForm.FormC).ToLowerInvariant().Trim('.', ',', '!', '?', ';', ':');
             if (string.IsNullOrEmpty(lower)) return new List<string> { "a" };
+            const string vowels = "aáàâãeéêiíoóôõuúü";
+            bool reduceFinalVowel = lower.Count(vowels.Contains) > 1
+                || lower is "de" or "te" or "se" or "que" or "do" or "no" or "to";
 
             var phones = new List<string>();
             int i = 0;
             while (i < lower.Length) {
                 if (i + 1 < lower.Length) {
                     string di = lower.Substring(i, 2);
-                    if (di == "ão") { phones.Add("a"); phones.Add("w"); i += 2; continue; }
-                    if (di == "õe") { phones.Add("o"); phones.Add("j"); i += 2; continue; }
-                    if (di == "ãe") { phones.Add("a"); phones.Add("j"); i += 2; continue; }
-                    if (di == "lh") { phones.Add("jj"); i += 2; continue; }
-                    if (di == "nh") { phones.Add("J"); i += 2; continue; }
+                    if (di == "ão") { phones.Add("an"); phones.Add("w"); i += 2; continue; }
+                    if (di == "õe") { phones.Add("on"); phones.Add("y"); i += 2; continue; }
+                    if (di == "ãe") { phones.Add("an"); phones.Add("y"); i += 2; continue; }
+                    if (di == "lh") { phones.Add("lh"); i += 2; continue; }
+                    if (di == "nh") { phones.Add("nh"); i += 2; continue; }
                     if (di == "ch" || di == "sh") { phones.Add("S"); i += 2; continue; }
                     if (di == "rr") { phones.Add("x"); i += 2; continue; }
                     if (di == "ss") { phones.Add("s"); i += 2; continue; }
-                    if (di == "qu") { phones.Add("k"); i += 2; continue; }
+                    if (di == "qu") {
+                        phones.Add("k");
+                        if (i + 2 < lower.Length && lower[i + 2] is 'a' or 'o' or 'á' or 'ó') phones.Add("w");
+                        i += 2; continue;
+                    }
                     if (di == "gu" && i + 2 < lower.Length && lower[i + 2] is 'e' or 'i' or 'é' or 'ê' or 'í') { phones.Add("g"); i += 2; continue; }
                     if (di is "ti" or "tí") { phones.Add("tS"); phones.Add("i"); i += 2; continue; }
                     if (di is "di" or "dí") { phones.Add("dZ"); phones.Add("i"); i += 2; continue; }
+                    if (reduceFinalVowel && i + 2 == lower.Length && di is "te" or "de") {
+                        phones.Add(di == "te" ? "tS" : "dZ"); phones.Add("i"); i += 2; continue;
+                    }
+                    if (vowels.Contains(lower[i]) && lower[i + 1] is 'm' or 'n'
+                        && (i + 2 == lower.Length || !vowels.Contains(lower[i + 2]))
+                        && !(lower[i + 1] == 'n' && i + 2 < lower.Length && lower[i + 2] == 'h')) {
+                        string nasal = lower[i] switch {
+                            'a' or 'á' or 'à' or 'â' or 'ã' => "an",
+                            'e' or 'é' or 'ê' => "en",
+                            'i' or 'í' => "in",
+                            'o' or 'ó' or 'ô' or 'õ' => "on",
+                            _ => "un",
+                        };
+                        phones.Add(nasal);
+                        if (i + 2 == lower.Length && lower[i + 1] == 'm' && nasal == "en") phones.Add("y");
+                        i += 2; continue;
+                    }
                 }
                 char c = lower[i++];
                 switch (c) {
-                    case 'a': case 'á': case 'à': case 'â': case 'ã': phones.Add("a"); break;
-                    case 'e': case 'é': case 'ê': phones.Add("e"); break;
+                    case 'a': case 'á': case 'à': case 'â': phones.Add("a"); break;
+                    case 'ã': phones.Add("an"); break;
+                    case 'e': phones.Add(i == lower.Length && reduceFinalVowel ? "i" : "e"); break;
+                    case 'é': phones.Add("E"); break;
+                    case 'ê': phones.Add("e"); break;
                     case 'i': case 'í': phones.Add("i"); break;
-                    case 'o': case 'ó': case 'ô': case 'õ': phones.Add("o"); break;
+                    case 'o': phones.Add(i == lower.Length && reduceFinalVowel ? "u" : "o"); break;
+                    case 'ó': phones.Add("O"); break;
+                    case 'ô': phones.Add("o"); break;
+                    case 'õ': phones.Add("on"); break;
                     case 'u': case 'ú': case 'ü': phones.Add("u"); break;
                     case 'p': case 'b': case 't': case 'd': case 'k': case 'g':
                     case 'f': case 'v': case 'm': case 'n': case 'w': case 'z':
@@ -529,6 +579,17 @@ namespace OpenUtau.Core.SynthV {
             }
             return phones.Count > 0 ? phones : new List<string> { "a" };
         }
+
+        private static readonly HashSet<string> PortuguesePhones = new(StringComparer.Ordinal) {
+            "a", "e", "i", "o", "u", "E", "O", "an", "en", "in", "on", "un",
+            "p", "b", "t", "d", "k", "g", "f", "v", "m", "n", "s", "z", "l", "r", "x",
+            "w", "y", "j", "S", "Z", "tS", "dZ", "lh", "nh", "rr", "tch", "dj", "ch", "H", "sil", "br",
+        };
+
+        private static readonly HashSet<string> JapanesePhones = new(StringComparer.Ordinal) {
+            "a", "i", "u", "e", "o", "N", "cl", "k", "ky", "g", "gy", "s", "sh", "z", "j", "t", "ch", "ts",
+            "d", "n", "ny", "h", "hy", "f", "b", "by", "p", "py", "m", "my", "y", "r", "ry", "w", "v", "sil", "br",
+        };
 
         private static List<string> ConvertCantonese(string text) {
             string trimmed = text.Trim();
@@ -793,6 +854,13 @@ namespace OpenUtau.Core.SynthV {
             ["hya"] = new[] { "hy", "a" }, ["hyu"] = new[] { "hy", "u" }, ["hyo"] = new[] { "hy", "o" },
             ["mya"] = new[] { "my", "a" }, ["myu"] = new[] { "my", "u" }, ["myo"] = new[] { "my", "o" },
             ["rya"] = new[] { "ry", "a" }, ["ryu"] = new[] { "ry", "u" }, ["ryo"] = new[] { "ry", "o" },
+            ["gya"] = new[] { "gy", "a" }, ["gyu"] = new[] { "gy", "u" }, ["gyo"] = new[] { "gy", "o" },
+            ["ja"] = new[] { "j", "a" }, ["ju"] = new[] { "j", "u" }, ["jo"] = new[] { "j", "o" },
+            ["bya"] = new[] { "by", "a" }, ["byu"] = new[] { "by", "u" }, ["byo"] = new[] { "by", "o" },
+            ["pya"] = new[] { "py", "a" }, ["pyu"] = new[] { "py", "u" }, ["pyo"] = new[] { "py", "o" },
+            ["fa"] = new[] { "f", "a" }, ["fi"] = new[] { "f", "i" }, ["fe"] = new[] { "f", "e" }, ["fo"] = new[] { "f", "o" },
+            ["she"] = new[] { "sh", "e" }, ["je"] = new[] { "j", "e" }, ["che"] = new[] { "ch", "e" },
+            ["cl"] = new[] { "cl" },
         };
 
         private static readonly HashSet<string> EnValidArpabet = new(StringComparer.Ordinal) {

@@ -339,6 +339,60 @@ public sealed class UnifiedV2021VoicebankTests {
     }
 
     [Fact]
+    public async Task RealCamilaThiagoMOnlyRevisions_ImportAsPortugueseAndRenderWithOriginalModels() {
+        string archive = Path.Combine(DownloadsDir, "Camila e Thiago.zip");
+        string durationZip = Path.Combine(DownloadsDir, "modelos de duração.zip");
+        if (!File.Exists(archive) || !File.Exists(durationZip)) return;
+
+        string temp = TestFixtures.CreateTempDir("sv2_camila_thiago");
+        string? previousPath = Preferences.Default.AdditionalSingerPath;
+        try {
+            string stage = Path.Combine(temp, "Singers");
+            var installer = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:synthv");
+            var progress = new Progress<(double, string)>();
+            Preferences.Default.AdditionalSingerPath = stage;
+            await BuiltinSingerInstallTransaction.StagePayloadAsync(installer, durationZip, "synthv",
+                Encoding.UTF8, Encoding.UTF8, stage, progress, CancellationToken.None);
+            await BuiltinSingerInstallTransaction.StagePayloadAsync(installer, archive, "synthv",
+                Encoding.UTF8, Encoding.UTF8, stage, progress, CancellationToken.None);
+            var singers = SynthVSingerLoader.FindAllSingersInRoots([stage]).OrderBy(singer => singer.Name).ToList();
+            Assert.Equal(new[] { "Camila", "Thiago" }, singers.Select(singer => singer.Name));
+            var renderer = new SynthVRenderer();
+            foreach (var singer in singers) {
+                using (singer) {
+                    Assert.Equal(SynthVBankFormat.SynthV2ResourceArchive, singer.BankFormat);
+                    string revision = Assert.Single(RynthVNative.GetRevisionDirectories(singer));
+                    Assert.Equal("205", Path.GetFileName(revision));
+                    Assert.True(File.Exists(Path.Combine(revision, "m")));
+                    Assert.Single(Directory.GetFiles(revision, "*.dnni"));
+                    using var direct = Assert.Single(SynthVSingerLoader.FindAllSingersInRoots([singer.VoiceDir]));
+                    Assert.Equal(singer.Id, direct.Id);
+                    if (!RynthVNative.IsAbiV3Available) continue;
+                    Assert.Equal("portuguese", singer.DefaultLanguage);
+                    Assert.Contains("english", singer.SupportedLanguages);
+                    Assert.NotEmpty(singer.Voice!.Styles);
+                    singer.EnsureLoaded();
+                    var phrase = TestFixtures.CreateRenderPhrase(singer, renderer,
+                        ("palha", 0, 480, 60), ("coração", 480, 480, 64),
+                        ("mãe", 960, 480, 62), ("bom dia", 1440, 480, 65));
+                    using var cancellation = new CancellationTokenSource();
+                    var result = await renderer.Render(phrase, new Progress(1), 0, cancellation);
+                    var (rms, peak) = ComputeAudioStats(result.samples);
+                    Assert.True(result.samples.All(float.IsFinite) && rms > 0.005f && peak > 0.02f,
+                        $"Portuguese native render failed for {singer.Name}: RMS={rms:F5}, peak={peak:F5}");
+                    for (int i = 0; i < 4; i++) {
+                        var (noteRms, _) = ComputeAudioStats(result.samples.Skip(i * 22050 + 4410).Take(8820).ToArray());
+                        Assert.True(noteRms > 0.003f, $"{singer.Name} Portuguese note {i} is silent");
+                    }
+                }
+            }
+        } finally {
+            Preferences.Default.AdditionalSingerPath = previousPath;
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
+    [Fact]
     public async Task RealSynthV2BanksAndDurationModels_SynthesizeNativelyViaRynthVx() {
         string tetoSv2 = Path.Combine(DownloadsDir, "Kasane Teto AI 2.svpk2");
         string gumiYiXiZip = Path.Combine(DownloadsDir, "Gumi e Yi Xi.zip");

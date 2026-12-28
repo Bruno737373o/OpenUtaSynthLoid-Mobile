@@ -467,10 +467,17 @@ public sealed class SynthVEngineTests {
         Assert.Equal(new[] { "k", "a" }, SynthVBasePhonemizer.ConvertToPhonemes("か", "japanese"));
         Assert.Equal(new[] { "sh", "i" }, SynthVBasePhonemizer.ConvertToPhonemes("シ", "japanese"));
         Assert.Equal(new[] { "ts", "u" }, SynthVBasePhonemizer.ConvertToPhonemes("tsu", "japanese"));
+        Assert.Equal(new[] { "cl", "ky", "a" }, SynthVBasePhonemizer.ConvertToPhonemes("kkya", "japanese"));
+        Assert.Equal(new[] { "k", "a", "k", "i" }, SynthVBasePhonemizer.ConvertToPhonemes("か き", "japanese"));
         Assert.Equal(new[] { "hh", "eh", "l", "ow" }, SynthVBasePhonemizer.ConvertToPhonemes("hello", "english"));
+        Assert.Equal(new[] { "hh", "eh", "l", "ow", "w", "er", "l", "d" },
+            SynthVBasePhonemizer.ConvertToPhonemes("hello world", "english"));
         Assert.Equal(new[] { "ts`", "U", "N" }, SynthVBasePhonemizer.ConvertToPhonemes("zhong1", "mandarin"));
 
         var auto = new SynthVAutoPhonemizer();
+        var hint = auto.Process([new Phonemizer.Note { lyric = "unknown", phoneticHint = "k a", duration = 240 }],
+            null, null, null, null, []);
+        Assert.Equal(new[] { "k", "a" }, hint.phonemes.Select(p => p.phoneme));
         var rest = auto.Process(new[] { new Phonemizer.Note { lyric = "R", duration = 240 } }, null, null, null, null, Array.Empty<Phonemizer.Note>());
         Assert.Equal("sil", rest.phonemes[0].phoneme);
         var breath = auto.Process(new[] { new Phonemizer.Note { lyric = "br", duration = 240 } }, null, null, null, null, Array.Empty<Phonemizer.Note>());
@@ -816,6 +823,13 @@ public sealed class SynthVEngineTests {
         var ptCoracao = SynthVBasePhonemizer.ConvertToPhonemes("coração", "portuguese");
         Assert.Contains("s", ptCoracao);
         Assert.Contains("w", ptCoracao);
+        Assert.Contains("an", ptCoracao);
+        Assert.Equal(new[] { "lh", "a" }, SynthVBasePhonemizer.ConvertToPhonemes("lha", "portuguese"));
+        Assert.Equal(new[] { "nh", "a" }, SynthVBasePhonemizer.ConvertToPhonemes("nha", "portuguese"));
+        Assert.Equal(new[] { "b", "on", "dZ", "i", "a" },
+            SynthVBasePhonemizer.ConvertToPhonemes("bom dia", "portuguese"));
+        Assert.Equal(new[] { "k", "o" }, SynthVBasePhonemizer.ConvertToPhonemes("co", "portuguese"));
+        Assert.Equal(new[] { "k", "o", "t", "u" }, SynthVBasePhonemizer.ConvertToPhonemes("coto", "portuguese"));
         var ptDia = SynthVBasePhonemizer.ConvertToPhonemes("dia", "portuguese");
         Assert.Equal(new[] { "dZ", "i", "a" }, ptDia);
 
@@ -829,6 +843,8 @@ public sealed class SynthVEngineTests {
 
         // Dedicated language phonemizer routing
         Assert.Equal("portuguese", SynthVSinger.NormalizeLanguage("pt-BR"));
+        Assert.Equal("portuguese", SynthVSinger.NormalizeLanguage("portuguese-xsampa"));
+        Assert.Equal("japanese", SynthVSinger.NormalizeLanguage("japanese-romaji"));
         Assert.Equal("korean", SynthVSinger.NormalizeLanguage("ko"));
         Assert.Equal("cantonese", SynthVSinger.NormalizeLanguage("yue"));
     }

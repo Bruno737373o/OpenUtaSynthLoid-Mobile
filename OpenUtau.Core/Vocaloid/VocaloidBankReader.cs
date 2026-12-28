@@ -84,6 +84,11 @@ namespace OpenUtau.Core.Vocaloid {
             var seen = new HashSet<string>(
                 OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
+            // 用户也可以直接将声库目录设为搜索根目录，无需额外的父目录。
+            if (HasRootBankMarker(rootDir) && TryInspect(rootDir, results, seen)) {
+                return results;
+            }
+
             // Scan depth-1 (Singers/<Bank>), depth-2 (Singers/<Vendor>/<Bank>), and depth-3 (Singers/<Archive>/<Vendor>/<Bank>).
             // Never inspect rootDir with child-recursion, and skip shared SynthV Singers/models/ directory.
             foreach (var sub in SafeEnumDirs(rootDir)) {
@@ -103,6 +108,26 @@ namespace OpenUtau.Core.Vocaloid {
                 }
             }
             return results;
+        }
+
+        private static bool HasRootBankMarker(string directory) {
+            try {
+                return Directory.EnumerateFiles(directory).Any(path => {
+                    string extension = Path.GetExtension(path);
+                    string name = Path.GetFileName(path);
+                    return V4Extensions.Contains(extension) || V6Extensions.Contains(extension) || V7Extensions.Contains(extension)
+                        || name.Equals("v6.yaml", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("v4voice.json", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("vocaloid4.json", StringComparison.OrdinalIgnoreCase)
+                        || V6ManifestFiles.Contains(name, StringComparer.OrdinalIgnoreCase)
+                        || V7ManifestFiles.Contains(name, StringComparer.OrdinalIgnoreCase)
+                        || GenericManifestFiles.Contains(name, StringComparer.OrdinalIgnoreCase);
+                }) || (Directory.Exists(Path.Combine(directory, "EULA")) && Directory.Exists(Path.Combine(directory, "Model")));
+            } catch (IOException) {
+                return false;
+            } catch (UnauthorizedAccessException) {
+                return false;
+            }
         }
 
         private static bool IsSharedModelsFolder(string dir) {

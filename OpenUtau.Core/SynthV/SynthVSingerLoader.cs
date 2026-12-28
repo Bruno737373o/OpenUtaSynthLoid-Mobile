@@ -19,7 +19,7 @@ namespace OpenUtau.Core.SynthV {
 
         /// <summary>
         /// Enumerate every SynthV 1 / Flat / SynthV 2 voicebank across all configured singer roots.
-        /// Scans up to two directory levels deep and deduplicates by canonical full path.
+        /// 扫描分层安装目录，并按完整路径去重。
         /// </summary>
         public static IEnumerable<SynthVSinger> FindAllSingers() {
             return FindAllSingersInRoots(GetSearchRoots());
@@ -32,27 +32,22 @@ namespace OpenUtau.Core.SynthV {
 
             foreach (var root in roots) {
                 if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
-
-                // Top-level directories: singers/VoiceName/{voice.json|opensv-voice.json|voice.nofs}
-                foreach (var dir in SafeEnumDirs(root)) {
-                    if (IsVoiceBank(dir)) {
-                        var full = Path.GetFullPath(dir);
-                        if (seen.Add(full)) {
-                            var singer = TryLoad(dir);
-                            if (singer != null) yield return singer;
-                        }
-                        continue;
-                    }
-                    // One level deeper: singers/vendor/VoiceName/{voice.json|opensv-voice.json|voice.nofs}
-                    foreach (var sub in SafeEnumDirs(dir)) {
-                        if (!IsVoiceBank(sub)) continue;
-                        var full = Path.GetFullPath(sub);
-                        if (seen.Add(full)) {
-                            var singer = TryLoad(sub);
-                            if (singer != null) yield return singer;
-                        }
-                    }
+                foreach (var singer in Scan(root, 3, seen)) {
+                    yield return singer;
                 }
+            }
+        }
+
+        private static IEnumerable<SynthVSinger> Scan(string dir, int remainingDepth, HashSet<string> seen) {
+            if (IsVoiceBank(dir)) {
+                if (seen.Add(Path.GetFullPath(dir)) && TryLoad(dir) is { } singer) yield return singer;
+                yield break;
+            }
+            if (remainingDepth == 0 || Path.GetFileName(dir).Equals("models", StringComparison.OrdinalIgnoreCase)) {
+                yield break;
+            }
+            foreach (string child in SafeEnumDirs(dir)) {
+                foreach (var singer in Scan(child, remainingDepth - 1, seen)) yield return singer;
             }
         }
 
@@ -67,7 +62,8 @@ namespace OpenUtau.Core.SynthV {
                 !File.Exists(Path.Combine(dir, "voice.nofs"))) {
                 return false;
             }
-            return ManifestMarkers.Any(marker => File.Exists(Path.Combine(dir, marker)));
+            return ManifestMarkers.Any(marker => File.Exists(Path.Combine(dir, marker)))
+                || SynthVLayoutBridge.HasVersionedSv2Subdir(dir);
         }
 
         private static IEnumerable<string> GetSearchRoots() {
@@ -100,7 +96,7 @@ namespace OpenUtau.Core.SynthV {
 
         private static IEnumerable<string> SafeEnumDirs(string path) {
             try {
-                return Directory.EnumerateDirectories(path);
+                return Directory.GetDirectories(path);
             } catch (Exception e) {
                 Log.Warning(e, "SynthVSingerLoader: cannot enumerate {Path}", path);
                 return Enumerable.Empty<string>();

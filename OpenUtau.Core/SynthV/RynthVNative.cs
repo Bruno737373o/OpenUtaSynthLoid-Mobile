@@ -35,6 +35,9 @@ namespace OpenUtau.Core.SynthV {
         [DllImport(Library, EntryPoint = "rvx_list_vocal_modes_json", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr ListVocalModesNative([MarshalAs(UnmanagedType.LPUTF8Str)] string bankDir);
 
+        [DllImport(Library, EntryPoint = "rvx_describe_voice_json", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr DescribeVoiceNative([MarshalAs(UnmanagedType.LPUTF8Str)] string bankDir);
+
         [DllImport(Library, EntryPoint = "rvx_predict_pitch_json", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr PredictPitchNative(
             [MarshalAs(UnmanagedType.LPUTF8Str)] string bank,
@@ -153,6 +156,7 @@ namespace OpenUtau.Core.SynthV {
             if (!IsAbiV3Available) return modes;
             lock (NativeLock) {
                 try {
+                    if (SetDurationDirectory(GetDurationDirectory()) != 0) return modes;
                     foreach (string revision in GetRevisionDirectories(singer)) {
                         IntPtr ptr = ListVocalModesNative(revision);
                         if (ptr == IntPtr.Zero) continue;
@@ -172,6 +176,31 @@ namespace OpenUtau.Core.SynthV {
                 }
             }
             return modes;
+        }
+
+        // 通过兼容的原生引擎读取资源包自带的元数据，不根据文件夹名称推测语言。
+        internal static bool TryDescribeRevision(string revision, out JObject description) {
+            description = new JObject();
+            if (!IsAvailable) return false;
+            lock (NativeLock) {
+                try {
+                    IntPtr ptr = DescribeVoiceNative(revision);
+                    if (ptr == IntPtr.Zero) {
+                        Log.Warning("RynthVX: metadata unavailable for {Revision}: {Error}", revision,
+                            Marshal.PtrToStringUTF8(LastError()));
+                        return false;
+                    }
+                    try {
+                        description = JObject.Parse(Marshal.PtrToStringUTF8(ptr)!);
+                        return true;
+                    } finally {
+                        FreeString(ptr);
+                    }
+                } catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException
+                    or BadImageFormatException or JsonException) {
+                    return false;
+                }
+            }
         }
 
         internal static JObject BuildScore(RenderPhrase phrase, string defaultLanguage, IReadOnlyList<string>? supportedLanguages = null) {

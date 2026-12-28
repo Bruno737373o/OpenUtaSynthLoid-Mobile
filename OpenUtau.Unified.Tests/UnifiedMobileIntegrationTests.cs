@@ -46,6 +46,9 @@ public sealed class UnifiedMobileIntegrationTests {
             Assert.Equal(new[] { "VOICE_ORIGINAL", "VOICE_SOFT" }, bank.Speakers);
             Assert.True(bank.RequiresVocaloidRuntime);
             Assert.True(bank.LikelyProtected);
+            Assert.Equal(bank.Directory, Assert.Single(VocaloidBankReader.ScanDirectory(bank.Directory)).Directory);
+            using var singer = new VocaloidSinger(bank);
+            Assert.Contains(singer.Errors, error => error.Contains("licensed Android runtime"));
             Assert.Empty(Directory.EnumerateFiles(stage, "character.txt", SearchOption.AllDirectories));
             Assert.False(VocaloidNativeBridge.TryRenderPhrase(bank.Family, bank.Directory, "{}", out var samples, out var error));
             Assert.Empty(samples);

@@ -578,7 +578,10 @@ namespace OpenUtauMobile.Services
                     || n.Equals("config.json", StringComparison.OrdinalIgnoreCase)
                     || n.Equals("configs.txt", StringComparison.OrdinalIgnoreCase)
                     || n.Equals("meta.json", StringComparison.OrdinalIgnoreCase)
-                    || n.EndsWith(".nofs", StringComparison.OrdinalIgnoreCase);
+                    || n.EndsWith(".nofs", StringComparison.OrdinalIgnoreCase)
+                    || (n.Equals("m", StringComparison.Ordinal)
+                        && Path.GetDirectoryName(Path.GetDirectoryName(f)) is string bankDirectory
+                        && SynthVLayoutBridge.HasVersionedSv2Subdir(bankDirectory));
             });
             var clfDataFiles = allFiles.Where(f =>
             {
