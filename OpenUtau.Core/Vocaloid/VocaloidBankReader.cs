@@ -89,25 +89,18 @@ namespace OpenUtau.Core.Vocaloid {
                 return results;
             }
 
-            // Scan depth-1 (Singers/<Bank>), depth-2 (Singers/<Vendor>/<Bank>), and depth-3 (Singers/<Archive>/<Vendor>/<Bank>).
-            // Never inspect rootDir with child-recursion, and skip shared SynthV Singers/models/ directory.
-            foreach (var sub in SafeEnumDirs(rootDir)) {
-                if (IsSharedModelsFolder(sub)) continue;
-                if (TryInspect(sub, results, seen)) {
-                    continue; // Avoid double-detecting nested VoiceDB/exp subdirectories of the same bank.
-                }
-                foreach (var deep in SafeEnumDirs(sub)) {
-                    if (IsSharedModelsFolder(deep)) continue;
-                    if (TryInspect(deep, results, seen)) {
-                        continue;
-                    }
-                    foreach (var deeper in SafeEnumDirs(deep)) {
-                        if (IsSharedModelsFolder(deeper)) continue;
-                        TryInspect(deeper, results, seen);
-                    }
-                }
-            }
+            // 支持多层解包目录；发现完整声库后不重复扫描其内部资源目录。
+            ScanChildren(rootDir, results, seen, 6);
             return results;
+        }
+
+        private static void ScanChildren(string directory, List<VocaloidBankInfo> results,
+            HashSet<string> seen, int depth) {
+            if (depth == 0) return;
+            foreach (string child in SafeEnumDirs(directory)) {
+                if (IsSharedModelsFolder(child) || TryInspect(child, results, seen)) continue;
+                ScanChildren(child, results, seen, depth - 1);
+            }
         }
 
         private static bool HasRootBankMarker(string directory) {
@@ -520,7 +513,7 @@ namespace OpenUtau.Core.Vocaloid {
 
         private static IEnumerable<string> SafeEnumDirs(string path) {
             try {
-                return Directory.EnumerateDirectories(path);
+                return Directory.GetDirectories(path);
             } catch {
                 return Enumerable.Empty<string>();
             }

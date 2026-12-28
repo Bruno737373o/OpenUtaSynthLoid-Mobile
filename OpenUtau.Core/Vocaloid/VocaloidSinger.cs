@@ -27,7 +27,14 @@ namespace OpenUtau.Core.Vocaloid {
         public override IList<string> Errors => errors;
         public override IList<USubbank> Subbanks => EmptySubbanks;
         public override string Avatar => avatarPath;
-        public override byte[] AvatarData => avatarData;
+        public override byte[] AvatarData {
+            get {
+                if (avatarData == null && !string.IsNullOrEmpty(avatarPath)) {
+                    try { avatarData = File.ReadAllBytes(avatarPath); } catch { /* non-fatal */ }
+                }
+                return avatarData;
+            }
+        }
         public override string Portrait => portraitPath;
         public override float PortraitOpacity => 1f;
         public override string DefaultPhonemizer => typeof(VocaloidPhonemizer).FullName!;
@@ -172,11 +179,8 @@ namespace OpenUtau.Core.Vocaloid {
 
             foreach (string candidate in SynthVImageFiles.AvatarFileNames.Concat(new[] { "avatar.png", "avatar.jpg", "avatar.bmp" })) {
                 if (!files.TryGetValue(candidate, out string? path)) continue;
-                try {
-                    avatarData = File.ReadAllBytes(path);
-                    avatarPath = path;
-                    break;
-                } catch { /* non-fatal */ }
+                avatarPath = path;
+                break;
             }
 
             foreach (string candidate in SynthVImageFiles.PortraitFileNames) {

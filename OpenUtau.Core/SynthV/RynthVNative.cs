@@ -38,6 +38,9 @@ namespace OpenUtau.Core.SynthV {
         [DllImport(Library, EntryPoint = "rvx_describe_voice_json", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr DescribeVoiceNative([MarshalAs(UnmanagedType.LPUTF8Str)] string bankDir);
 
+        [DllImport(Library, EntryPoint = "rvx_describe_catalog_json", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr DescribeCatalogNative([MarshalAs(UnmanagedType.LPUTF8Str)] string bankDir);
+
         [DllImport(Library, EntryPoint = "rvx_predict_pitch_json", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr PredictPitchNative(
             [MarshalAs(UnmanagedType.LPUTF8Str)] string bank,
@@ -184,7 +187,16 @@ namespace OpenUtau.Core.SynthV {
             if (!IsAvailable) return false;
             lock (NativeLock) {
                 try {
-                    IntPtr ptr = DescribeVoiceNative(revision);
+                    IntPtr ptr;
+                    bool catalogOnly;
+                    try {
+                        ptr = DescribeCatalogNative(revision);
+                        catalogOnly = ptr != IntPtr.Zero;
+                    } catch (EntryPointNotFoundException) {
+                        ptr = IntPtr.Zero;
+                        catalogOnly = false;
+                    }
+                    if (ptr == IntPtr.Zero) ptr = DescribeVoiceNative(revision);
                     if (ptr == IntPtr.Zero) {
                         Log.Warning("RynthVX: metadata unavailable for {Revision}: {Error}", revision,
                             Marshal.PtrToStringUTF8(LastError()));
@@ -192,6 +204,7 @@ namespace OpenUtau.Core.SynthV {
                     }
                     try {
                         description = JObject.Parse(Marshal.PtrToStringUTF8(ptr)!);
+                        description["native_styles_pending"] = catalogOnly;
                         return true;
                     } finally {
                         FreeString(ptr);

@@ -644,7 +644,11 @@ namespace OpenUtau.Core.SynthV {
                 }
                 return missingRoles.Count == 0;
             }
-            string selectedModels = ResolveModelsDirectory(voiceDir);
+            JObject? doc = ReadOpenSvDocument(voiceDir);
+            if (doc == null && voice?.HasDirectModelDocument == true) {
+                doc = JObject.FromObject(voice);
+            }
+            string selectedModels = ResolveModelsDirectory(voiceDir, doc);
             string? environmentModels = Environment.GetEnvironmentVariable("OPENSVMODELS");
             var searchDirs = GetNativeAncestorModelDirectories(voiceDir)
                 .Prepend(selectedModels).Prepend(environmentModels ?? string.Empty)
@@ -654,14 +658,6 @@ namespace OpenUtau.Core.SynthV {
             if (searchDirs.Count == 0) {
                 missingRoles.AddRange(Roles);
                 return false;
-            }
-            JObject? doc = null;
-            string openSvDoc = Path.Combine(voiceDir, "opensv-voice.json");
-            if (File.Exists(openSvDoc)) {
-                try { doc = JObject.Parse(File.ReadAllText(openSvDoc, Encoding.UTF8)); } catch { }
-            }
-            if (doc == null && voice?.HasDirectModelDocument == true) {
-                doc = JObject.FromObject(voice);
             }
             foreach (string role in Roles) {
                 string? id = (string?)doc?[role];
@@ -814,38 +810,53 @@ namespace OpenUtau.Core.SynthV {
         /// since OpenSV+ VoiceDatabase::locateModel also searches local voiceDir/models as fallback.
         /// </summary>
         public static string ResolveModelsDirectory(string voiceDir) {
+            return ResolveModelsDirectory(voiceDir, ReadOpenSvDocument(voiceDir));
+        }
+
+        private static JObject? ReadOpenSvDocument(string voiceDir) {
+            string path = Path.Combine(voiceDir, "opensv-voice.json");
+            if (!File.Exists(path)) return null;
+            try {
+                return JObject.Parse(File.ReadAllText(path, Encoding.UTF8));
+            } catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException) {
+                return null;
+            }
+        }
+
+        private static string ResolveModelsDirectory(string voiceDir, JObject? doc) {
             string localModels = Path.Combine(voiceDir, "models");
-            var sharedCandidates = GetSharedModelCandidateDirs(voiceDir);
-            string openSvDoc = Path.Combine(voiceDir, "opensv-voice.json");
-            if (File.Exists(openSvDoc)) {
-                try {
-                    var doc = JObject.Parse(File.ReadAllText(openSvDoc, Encoding.UTF8));
-                    (string Role, string? Id)[] requiredModels = [.. Roles.Select(role => (Role: role, Id: (string?)doc[role]))
-                        .Where(model => !string.IsNullOrWhiteSpace(model.Id))];
-                    if (requiredModels.Length > 0) {
-                        // 原生引擎还会搜索声库的祖先目录；优先补齐这些目录缺失的指定模型。
-                        var ancestorDirs = GetNativeAncestorModelDirectories(voiceDir).Where(Directory.Exists).ToList();
-                        (string Role, string? Id)[] missingModels = [.. requiredModels.Where(model => !ancestorDirs.Any(dir =>
-                            HasMatchingNativeModel(dir, model.Id!, model.Role)))];
-                        var exactRoot = sharedCandidates.Prepend(localModels)
-                            .Where(Directory.Exists)
-                            .Select(dir => (Directory: dir,
-                                AddedMatches: missingModels.Count(model => HasMatchingNativeModel(dir, model.Id!, model.Role)),
-                                Matches: requiredModels.Count(model => HasMatchingNativeModel(dir, model.Id!, model.Role))))
-                            .OrderByDescending(candidate => candidate.AddedMatches)
-                            .ThenByDescending(candidate => candidate.Matches)
-                            .FirstOrDefault();
-                        if (exactRoot.Matches > 0) return exactRoot.Directory;
+            List<string>? sharedCandidates = null;
+            if (doc != null) {
+                (string Role, string? Id)[] requiredModels = [.. Roles.Select(role => (Role: role, Id: (string?)doc[role]))
+                    .Where(model => !string.IsNullOrWhiteSpace(model.Id))];
+                if (requiredModels.Length > 0) {
+                    // 完整的本地或祖先模型目录无需扫描其他声库。
+                    string[] ancestorDirs = [.. GetNativeAncestorModelDirectories(voiceDir).Where(Directory.Exists)];
+                    foreach (string dir in ancestorDirs) {
+                        if (requiredModels.All(model => HasMatchingNativeModel(dir, model.Id!, model.Role))) return dir;
                     }
-                } catch (JsonException) { /* ignore */ }
-                catch (IOException) { /* ignore */ }
-                catch (UnauthorizedAccessException) { /* ignore */ }
+                    // 分离模型布局仍按缺失角色、总匹配数选择完整度最高的目录。
+                    var missingRoles = requiredModels.Where(model => !ancestorDirs.Any(dir =>
+                        HasMatchingNativeModel(dir, model.Id!, model.Role))).Select(model => model.Role).ToHashSet();
+                    sharedCandidates = GetSharedModelCandidateDirs(voiceDir);
+                    var exactRoot = sharedCandidates.Prepend(localModels)
+                        .Where(Directory.Exists)
+                        .Select(dir => {
+                            var matches = requiredModels.Where(model => HasMatchingNativeModel(dir, model.Id!, model.Role)).ToArray();
+                            return (Directory: dir, AddedMatches: matches.Count(model => missingRoles.Contains(model.Role)),
+                                Matches: matches.Length);
+                        })
+                        .OrderByDescending(candidate => candidate.AddedMatches)
+                        .ThenByDescending(candidate => candidate.Matches)
+                        .FirstOrDefault();
+                    if (exactRoot.Matches > 0) return exactRoot.Directory;
+                }
             }
             if (HasAnyDnni(localModels)) {
                 return localModels;
             }
 
-            foreach (string candidate in sharedCandidates) {
+            foreach (string candidate in sharedCandidates ?? GetSharedModelCandidateDirs(voiceDir)) {
                 if (HasAnyDnni(candidate)) {
                     return candidate;
                 }
@@ -863,14 +874,33 @@ namespace OpenUtau.Core.SynthV {
         }
 
         /// <summary>按 OpenSV+ 支持的目录深度查找指定模型。</summary>
-        private static string? FindNativeModel(string root, string id) {
-            if (!Directory.Exists(root)) return null;
+        private static string? FindNativeModel(string root, string id, string role) {
+            // 与原生 ModelFiles.h 的文件名约束及目录顺序保持一致。
+            if (!Directory.Exists(root) || string.IsNullOrWhiteSpace(id) || id.Length > 240
+                || id is "." or ".." || id.IndexOfAny(['<', '>', ':', '"', '/', '\\', '|', '?', '*']) >= 0
+                || id.Any(char.IsControl) || id.EndsWith(' ') || id.EndsWith('.')) return null;
             string expectedName = id + ".dnni";
+            string? FindIn(string dir) {
+                if (!Directory.Exists(dir)) return null;
+                string exact = Path.Combine(dir, expectedName);
+                if (File.Exists(exact)) return exact;
+                return Directory.EnumerateFiles(dir).FirstOrDefault(path =>
+                    Path.GetFileName(path).Equals(expectedName, StringComparison.OrdinalIgnoreCase));
+            }
             try {
-                string? direct = Directory.EnumerateFiles(root).FirstOrDefault(path => Path.GetFileName(path).Equals(expectedName, StringComparison.OrdinalIgnoreCase));
+                string? direct = FindIn(Path.Combine(root, role));
+                if (direct != null) return direct;
+                string? alias = role switch {
+                    "duration" => "timing",
+                    "acoustic" => "base",
+                    "vocoder" => "sing",
+                    _ => null,
+                };
+                if (alias != null && FindIn(Path.Combine(root, alias)) is { } aliased) return aliased;
+                direct = FindIn(root);
                 if (direct != null) return direct;
                 foreach (string child in Directory.EnumerateDirectories(root)) {
-                    string? match = Directory.EnumerateFiles(child).FirstOrDefault(path => Path.GetFileName(path).Equals(expectedName, StringComparison.OrdinalIgnoreCase));
+                    string? match = FindIn(child);
                     if (match != null) return match;
                 }
             } catch (IOException) { /* ignore */ }
@@ -880,7 +910,7 @@ namespace OpenUtau.Core.SynthV {
 
         /// <summary>验证指定模型的实际架构，避免将同名的编辑器辅助模型用于歌声合成。</summary>
         private static bool HasMatchingNativeModel(string root, string id, string role) {
-            string? path = FindNativeModel(root, id);
+            string? path = FindNativeModel(root, id, role);
             if (path == null) return false;
             try {
                 byte[] header = ReadHead(path, 20);
@@ -1871,6 +1901,7 @@ namespace OpenUtau.Core.SynthV {
                         manifest.Styles = [.. (description["styles"] as JArray ?? new JArray())
                             .Values<string>().Where(name => !string.IsNullOrWhiteSpace(name))
                             .Select(name => new SynthVStyle { Name = name! })];
+                        manifest.NativeStylesPending = (bool?)description["native_styles_pending"] == true;
                         break;
                     }
                     continue;

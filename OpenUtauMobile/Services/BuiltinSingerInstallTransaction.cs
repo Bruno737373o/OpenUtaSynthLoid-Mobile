@@ -117,6 +117,10 @@ namespace OpenUtauMobile.Services
 
             // Auto-route direct single-file SynthV / Vocaloid installer packages regardless of chosen entry.
             string sourceExt = Path.GetExtension(source).ToLowerInvariant();
+            if (sourceExt is ".exe" or ".msi" or ".dll")
+            {
+                throw new InvalidDataException(WindowsEditorPackageMessage);
+            }
             if (sourceExt is ".svpk" or ".svpk2" or ".sfpk" or ".nofs" or ".dnni")
             {
                 await StageSynthVPackageAsync(source, stagingRoot, progress, token);
@@ -141,6 +145,10 @@ namespace OpenUtauMobile.Services
             else if (installer.IsArchive)
             {
                 string? detectedKind = DetectArchivePayloadKind(source, archiveEncoding);
+                if (detectedKind == "windows-editor")
+                {
+                    throw new InvalidDataException(WindowsEditorPackageMessage);
+                }
                 if (detectedKind == "synthv")
                 {
                     await ExtractCleanArchiveAsync(source, stagingRoot, "SynthVBank", archiveEncoding, progress, token);
@@ -405,6 +413,10 @@ namespace OpenUtauMobile.Services
                 using var stream = File.OpenRead(archivePath);
                 using var archive = ArchiveFactory.OpenArchive(stream, readerOptions);
                 var entries = archive.Entries.Where(e => !string.IsNullOrEmpty(e.Key)).ToList();
+                if (DetectArchiveEntryKind(entries.Where(e => !e.IsDirectory).Select(e => e.Key!)) == "windows-editor")
+                {
+                    throw new InvalidDataException(WindowsEditorPackageMessage);
+                }
 
                 // If archive has files at root (no single enclosing directory), wrap in a folder named after archive.
                 bool hasRootFiles = entries.Any(e => !e.IsDirectory && !e.Key!.Contains('/') && !e.Key.Contains('\\'));
@@ -438,6 +450,9 @@ namespace OpenUtauMobile.Services
             "dcee89442f69984189a5b2aedbf9f090",
         };
 
+        private const string WindowsEditorPackageMessage =
+            "This package contains Windows editor or runtime executables rather than a voicebank. Import the original voicebank package; Windows executables cannot run as Android voice engines.";
+
         /// <summary>Inspects archive entry names to detect SynthV or Vocaloid installers chosen under a generic archive entry.</summary>
         private static string? DetectArchivePayloadKind(string archivePath, Encoding archiveEncoding)
         {
@@ -449,88 +464,103 @@ namespace OpenUtauMobile.Services
                 };
                 using var stream = File.OpenRead(archivePath);
                 using var archive = ArchiveFactory.OpenArchive(stream, readerOptions);
-                bool hasUtauOrDs = false;
-                bool hasSynthVMarker = false;
-                bool hasConfigJson = false;
-                bool hasVocaloidMarker = false;
-
-                foreach (var entry in archive.Entries)
-                {
-                    if (entry.IsDirectory || string.IsNullOrEmpty(entry.Key)) continue;
-                    string fileName = Path.GetFileName(entry.Key.Replace('\\', '/'));
-                    if (string.IsNullOrEmpty(fileName)) continue;
-
-                    if (fileName.Equals("character.txt", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("oto.ini", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("dsconfig.yaml", StringComparison.OrdinalIgnoreCase))
-                    {
-                        hasUtauOrDs = true;
-                    }
-                    else if (fileName.Equals("info.nofs", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("voice.nofs", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("opensv-voice.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("package-config", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("voice.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("database.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("configs.txt", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith("-phones.txt", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith("-jsm.data", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".sfpk", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".svpk", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".svpk2", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".dnni", StringComparison.OrdinalIgnoreCase))
-                    {
-                        hasSynthVMarker = true;
-                    }
-                    else if (fileName.Equals("config.json", StringComparison.OrdinalIgnoreCase))
-                    {
-                        hasConfigJson = true;
-                    }
-                    else if (fileName.Equals("v6.yaml", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("vocaloid.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("v4voice.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("vocaloid4.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("voice.xml", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("database.xml", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("info.xml", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("v6voice.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("vocaloid6.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("ai_voice.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("ai_config.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("v6config.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("v7voice.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("vocaloid7.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("v7config.json", StringComparison.OrdinalIgnoreCase)
-                        || fileName.Equals("dvqm.dat", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".ddb", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".ddi", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".vvd", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".vdb", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".v4db", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".v5db", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".vvoice", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".v6voice", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".v6", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".v6db", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".v7", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".v7db", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".v7voice", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".vtb2", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".vbank", StringComparison.OrdinalIgnoreCase)
-                        || fileName.EndsWith(".vmanifest", StringComparison.OrdinalIgnoreCase))
-                    {
-                        hasVocaloidMarker = true;
-                    }
-                }
-
-                if (hasSynthVMarker || (hasConfigJson && !hasUtauOrDs && !hasVocaloidMarker)) return "synthv";
-                if (hasVocaloidMarker) return "vocaloid";
-                return null;
+                return DetectArchiveEntryKind(archive.Entries.Where(entry => !entry.IsDirectory && !string.IsNullOrEmpty(entry.Key))
+                    .Select(entry => entry.Key!));
             }
             catch
             {
                 return null;
             }
+        }
+
+        private static string? DetectArchiveEntryKind(IEnumerable<string> filePaths)
+        {
+            bool hasUtauOrDs = false;
+            bool hasSynthVMarker = false;
+            bool hasConfigJson = false;
+            bool hasVocaloidMarker = false;
+            bool hasWindowsBinary = false;
+
+            foreach (string path in filePaths)
+            {
+                string fileName = Path.GetFileName(path.Replace('\\', '/'));
+                if (string.IsNullOrEmpty(fileName)) continue;
+                string extension = Path.GetExtension(fileName);
+                if (extension.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+                    || extension.Equals(".msi", StringComparison.OrdinalIgnoreCase)
+                    || extension.Equals(".dll", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasWindowsBinary = true;
+                }
+
+                if (fileName.Equals("character.txt", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("oto.ini", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("dsconfig.yaml", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasUtauOrDs = true;
+                }
+                else if (fileName.Equals("info.nofs", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("voice.nofs", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("opensv-voice.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("package-config", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("voice.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("database.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("configs.txt", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith("-phones.txt", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith("-jsm.data", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".sfpk", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".svpk", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".svpk2", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".dnni", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSynthVMarker = true;
+                }
+                else if (fileName.Equals("config.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasConfigJson = true;
+                }
+                else if (fileName.Equals("v6.yaml", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("vocaloid.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("v4voice.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("vocaloid4.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("voice.xml", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("database.xml", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("info.xml", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("v6voice.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("vocaloid6.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("ai_voice.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("ai_config.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("v6config.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("v7voice.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("vocaloid7.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("v7config.json", StringComparison.OrdinalIgnoreCase)
+                    || fileName.Equals("dvqm.dat", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".ddb", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".ddi", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".vvd", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".vdb", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".v4db", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".v5db", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".vvoice", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".v6voice", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".v6", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".v6db", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".v7", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".v7db", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".v7voice", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".vtb2", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".vbank", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".vmanifest", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasVocaloidMarker = true;
+                }
+            }
+
+            if (hasWindowsBinary && !hasUtauOrDs && !hasSynthVMarker && !hasVocaloidMarker)
+                return "windows-editor";
+            if (hasSynthVMarker || (hasConfigJson && !hasUtauOrDs && !hasVocaloidMarker)) return "synthv";
+            if (hasVocaloidMarker) return "vocaloid";
+            return null;
         }
 
         private static async Task NormalizeStagedSynthVDirectoriesAsync(

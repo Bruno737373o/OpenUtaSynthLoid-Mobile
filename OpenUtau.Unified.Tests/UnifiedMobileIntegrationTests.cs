@@ -123,12 +123,42 @@ public sealed class UnifiedMobileIntegrationTests {
     }
 
     [Fact]
+    public async Task WindowsEditorInstallersAreRejectedBeforeCopyingIntoSingerLibrary() {
+        string temp = TestFixtures.CreateTempDir("windows_editor_detection");
+        try {
+            string archivePath = Path.Combine(temp, "editor.zip");
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create)) {
+                using var file = archive.CreateEntry("Editor/Setup.exe").Open();
+                file.WriteByte(42);
+            }
+            var installer = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:vocaloid");
+            var generic = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:utau");
+            string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            string[] sources = [archivePath, .. new[] { "V4-Editor.rar", "VOCALOID7_Editor_Installer_x64.exe",
+                "VOCALOID7_Editor_Installer_x64(1).exe", "dll.zip" }
+                .Select(name => Path.Combine(downloads, name)).Where(File.Exists)];
+            foreach (string source in sources) {
+                foreach (var selected in new[] { installer, generic }) {
+                    string stage = Path.Combine(temp, Guid.NewGuid().ToString());
+                    var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                        BuiltinSingerInstallTransaction.StagePayloadAsync(selected, source, selected.SingerType ?? "vocaloid",
+                            Encoding.UTF8, Encoding.UTF8, stage, new Progress<(double, string)>(), CancellationToken.None));
+                    Assert.Contains("Windows editor", error.Message);
+                    Assert.Empty(Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories));
+                }
+            }
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
+    [Fact]
     public async Task GenericInstaller_PreservesVocaloid7ManifestAndResources() {
         string temp = TestFixtures.CreateTempDir("vocaloid7_versioned_archive");
         try {
             string zip = Path.Combine(temp, "voice.zip");
             using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create)) {
-                using (var writer = new StreamWriter(archive.CreateEntry("VOCALOID7/VoiceBank/Example/bank.vmanifest").Open())) {
+                using (var writer = new StreamWriter(archive.CreateEntry("Package/Content/VOCALOID7/VoiceBank/Example/bank.vmanifest").Open())) {
                     writer.WriteLine("BankName=\"Example V7\"");
                     writer.WriteLine("[[VoiceType]]");
                     writer.WriteLine("VoiceTypeName=\"Normal\"");
@@ -137,7 +167,7 @@ public sealed class UnifiedMobileIntegrationTests {
                     writer.WriteLine("VoiceTypeName=\"Power\"");
                     writer.WriteLine("[[/VoiceType]]");
                 }
-                using var resource = archive.CreateEntry("VOCALOID7/VoiceBank/Example/bank.vtb2").Open();
+                using var resource = archive.CreateEntry("Package/Content/VOCALOID7/VoiceBank/Example/bank.vtb2").Open();
                 resource.WriteByte(42);
             }
             string stage = Path.Combine(temp, "stage");

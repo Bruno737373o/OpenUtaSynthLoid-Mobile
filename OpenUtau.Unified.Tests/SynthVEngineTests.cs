@@ -128,6 +128,18 @@ public sealed class SynthVEngineTests {
             }
             File.WriteAllText(Path.Combine(voiceDir, "opensv-voice.json"), document.ToString());
             Assert.Equal(matching, SynthVLayoutBridge.ResolveModelsDirectory(voiceDir));
+            // A complete shared model root uses the native role aliases and case-insensitive fallback.
+            foreach (var (role, alias) in new[] {
+                ("duration", "timing"), ("acoustic", "base"), ("vocoder", "sing"), ("f0", "f0"),
+            }) {
+                string directory = Directory.CreateDirectory(Path.Combine(shared, alias)).FullName;
+                File.WriteAllBytes(Path.Combine(directory, "REQUIRED_" + role.ToUpperInvariant() + ".DNNI"), MakeRoleDnni(role));
+            }
+            Assert.Equal(shared, SynthVLayoutBridge.ResolveModelsDirectory(voiceDir));
+            Assert.True(SynthVLayoutBridge.AreRequiredModelsAvailable(voiceDir, new SynthVVoice { Format = "sfpk" },
+                out var missing, out bool replacement));
+            Assert.Empty(missing);
+            Assert.False(replacement);
         } finally {
             TestFixtures.SafeDelete(temp);
         }

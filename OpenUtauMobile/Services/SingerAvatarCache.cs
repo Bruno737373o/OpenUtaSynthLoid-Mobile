@@ -20,6 +20,7 @@ internal static class SingerAvatarCache
     private static readonly Task<Bitmap?> NoAvatar = Task.FromResult<Bitmap?>(null);
 
     private sealed record Entry(object Source, Task<Bitmap?> Bitmap);
+    private sealed record LocalAvatar(string Path, DateTime Modified, long Length);
 
     /// <summary>在界面首次需要头像时发起读取；返回的位图由缓存共享。</summary>
     public static Task<Bitmap?> GetAsync(USinger? singer)
@@ -27,7 +28,22 @@ internal static class SingerAvatarCache
         Dispatcher.UIThread.VerifyAccess();
         if (singer?.Found != true) return NoAvatar;
 
-        object? source = singer.AvatarData is { Length: > 0 } data ? data : singer.Avatar;
+        // 内置声库的头像字节来自同一个文件，直接在后台读取路径即可。
+        object? source;
+        if (singer is OpenUtau.Core.SynthV.SynthVSinger or OpenUtau.Core.Vocaloid.VocaloidSinger
+            && singer.Avatar is { Length: > 0 } localPath)
+        {
+            try
+            {
+                var file = new FileInfo(localPath);
+                source = file.Exists ? new LocalAvatar(localPath, file.LastWriteTimeUtc, file.Length) : null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                source = null;
+            }
+        }
+        else source = singer.AvatarData is { Length: > 0 } data ? data : singer.Avatar;
         if (source is null) return NoAvatar;
         if (Entries.TryGetValue(singer, out Entry? entry) && Equals(entry.Source, source))
             return entry.Bitmap;
@@ -48,6 +64,7 @@ internal static class SingerAvatarCache
                 Stream? stream = source switch
                 {
                     byte[] data => new MemoryStream(data),
+                    LocalAvatar local => File.OpenRead(local.Path),
                     string path when Path.IsPathRooted(path) && File.Exists(path) => File.OpenRead(path),
                     _ => null,
                 };

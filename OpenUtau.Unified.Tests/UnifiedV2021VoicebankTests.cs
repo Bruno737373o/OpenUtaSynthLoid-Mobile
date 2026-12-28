@@ -427,6 +427,9 @@ public sealed class UnifiedV2021VoicebankTests {
                     singer.EnsureLoaded();
                     Assert.Equal(SynthVBankFormat.SynthV2ResourceArchive, singer.BankFormat);
                     Assert.NotEmpty(RynthVNative.GetRevisionDirectories(singer));
+                    if (singer.Name.Equals("GUMI AI 2", StringComparison.OrdinalIgnoreCase)) {
+                        Assert.Contains(SynthVRenderer.GetVocalModes(singer), mode => mode.Name == "Nakajima");
+                    }
 
                     // Exercise actual voiced Japanese vowels with different target pitches.
                     int[] tones = [60, 64, 62];

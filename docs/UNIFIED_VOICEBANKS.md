@@ -51,6 +51,14 @@ Este aplicativo unifica `OpenUtaSynthLoid-Mobile`, `OpenSV-Flat` (OpenSV+ C ABI 
 | **Vocaloid 7 (V7)** | `.vmanifest`, `.v7`, `.v7db`, `.v7voice`, `.vtb2`, `v7voice.json`, `vocaloid7.json`, `dvqm.dat`, Daisy `.ddi`+`.ddb`, WAV aberto | `builtin:vocaloid-pkg` / `builtin:vocaloid` | `libvocaloid7.so` (C ABI v1 `v7_*` + Daisy TD-PSOLA + WAV aberto) | **Seleção direta de arquivos V7 adicionada na UI** (`.v7`, `.v7db`, `.v7voice`, `.vtb2`) + Daisy `.ddi`+`.ddb` e WAV aberto sintetizando nativamente via `libvocaloid7.so`; bancos `.vtb2` criptografados permanecem silenciosos (`mode=unavailable`, sem substituição artificial). |
 | **UTAU & DiffSinger** | `character.txt`/`oto.ini`, `dsconfig.yaml`/ONNX, `.zip/.uar` | `builtin:utau` / `builtin:diffsinger` | `libworldline.so` + `libonnxruntime.so` (1.29.0) | **Validados**: `libworldline.so` e `libonnxruntime.so` `1.29.0` integrados ao APK universal 16 KB aligned. |
 
+## Carregamento e compatibilidade da versão 2.0.27
+
+- A resolução OpenSV encontra primeiro os modelos nos diretórios locais e ancestrais conforme a ordem do motor nativo, evita enumerar outros bancos quando a cobertura está completa e reutiliza o manifesto em cada verificação. Continua verificando a arquitetura real de cada modelo, inclusive quando o nome varia em maiúsculas/minúsculas.
+- Na medição local dos 94 bancos Flat, a mediana de resolução de caminhos caiu de 87,8 ms para 21,6 ms e a validação dos modelos caiu de 115,6 ms para 26,5 ms. Essas medições cobrem a resolução dos modelos, não todo o tempo de síntese.
+- O catálogo RynthVX fornece metadados DNNI v3 sem preparar o modelo acústico completo; a mediana local de leitura das oito revisões caiu de 113,9 ms para 3,6 ms. Os modos vocais adicionais definidos nos modelos são carregados quando o cantor é utilizado (incluindo Nakajima da GUMI AI 2). Avatares dos bancos internos são lidos no plano de fundo.
+- Foram exercitadas as revisões 201 e 205 de Teto AI 2, GUMI AI 2 e Yi Xi 2, além da revisão 205 de Camila e Thiago. Todas sintetizaram o exercício de três notas com periodicidade entre 0,88 e 0,98.
+- A descoberta Vocaloid encontra manifestos em pacotes com até seis níveis de diretório. Arquivos contendo apenas instaladores ou bibliotecas Windows são identificados antes de serem extraídos para a biblioteca de cantores.
+
 ## Compatibilidade e carregamento da versão 2.0.26
 
 - Os pacotes Camila e Thiago fornecidos possuem a revisão original 205, um arquivo `m` e um modelo DNNI v3 por banco. O importador conserva cada revisão e consulta o RynthVX para obter nome, idioma principal, idiomas adicionais e modos vocais da configuração original.
@@ -137,7 +145,7 @@ Para preservar a identidade vocal original de cada banco, o aplicativo **nunca**
 
 ```bash
 dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --verbosity minimal
-dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -r android-arm64 -p:BuildUniversalApk=false -p:AndroidCreatePackagePerAbi=false -p:Version=2.0.26 -p:BuildNumber=20026
+dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -r android-arm64 -p:BuildUniversalApk=false -p:AndroidCreatePackagePerAbi=false -p:Version=2.0.27 -p:BuildNumber=20027
 ```
 
 O APK `2.0.21` foi validado com 70/70 testes automatizados aprovados (incluindo verificação nativa real dos 94 bancos Flat 1.4 + `vocoder.zip`, `Kasane Teto (Lite)` SV1 AI Lite, `Kasane Teto AI 2` / `GUMI AI 2` / `Yi Xi 2` + `modelos de duração.zip` e `mikuv4p.zip`), `zipalign -c -P 16 4`, assinatura v2/v3 e bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB).

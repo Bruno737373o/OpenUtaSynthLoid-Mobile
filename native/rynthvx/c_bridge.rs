@@ -324,19 +324,33 @@ fn load_or_get_voice(bank_dir: &str) -> Result<Arc<PreparedVoice>, String> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rvx_abi_version() -> u32 {
-    4
+    5
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rvx_describe_voice_json(bank_dir: *const c_char) -> *mut c_char {
+    describe_voice(bank_dir, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rvx_describe_catalog_json(bank_dir: *const c_char) -> *mut c_char {
+    describe_voice(bank_dir, true)
+}
+
+fn describe_voice(bank_dir: *const c_char, catalog_only: bool) -> *mut c_char {
     if bank_dir.is_null() {
         set_error("Null voice directory");
         return std::ptr::null_mut();
     }
     let result = (|| -> Result<CString, String> {
         let directory = unsafe { CStr::from_ptr(bank_dir) }.to_str().map_err(|e| e.to_string())?;
-        let inventory = VoiceInventory::load(Path::new(directory)).map_err(|e| e.to_string())?;
-        let config = inventory.configuration.as_ref().ok_or("Voice configuration is missing")?;
+        // 目录配置仅含声明的音色；完整接口仍读取嵌入模型的音色列表。
+        let config = if catalog_only {
+            crate::synthesis::voice::describe_revision(Path::new(directory)).map_err(|e| e.to_string())?
+        } else {
+            VoiceInventory::load(Path::new(directory)).map_err(|e| e.to_string())?
+                .configuration.ok_or("Voice configuration is missing")?
+        };
         let description = serde_json::json!({
             "name": config.name,
             "vendor": config.vendor,

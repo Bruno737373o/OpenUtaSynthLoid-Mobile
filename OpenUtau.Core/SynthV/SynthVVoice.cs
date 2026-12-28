@@ -46,6 +46,10 @@ namespace OpenUtau.Core.SynthV {
         [JsonProperty("styles")]
         public List<SynthVStyle> Styles { get; set; } = new();
 
+        /// <summary>目录元数据尚未读取模型内部额外的音色。</summary>
+        [JsonProperty("native_styles_pending", DefaultValueHandling = DefaultValueHandling.Ignore)]
+        public bool NativeStylesPending { get; set; }
+
         /// <summary>Optional SynthV 2 vocal_modes field (either string names or style objects).</summary>
         [JsonProperty("vocal_modes")]
         public JArray? VocalModes { get; set; }

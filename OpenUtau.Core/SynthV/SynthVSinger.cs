@@ -206,11 +206,12 @@ namespace OpenUtau.Core.SynthV {
 
                 bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
                 if (bankFormat is SynthVBankFormat.SynthV2ResourceArchive or SynthVBankFormat.SynthV1Lite
-                    && (voice.Styles == null || voice.Styles.Count == 0)
+                    && (voice.NativeStylesPending || voice.Styles == null || voice.Styles.Count == 0)
                     && RynthVNative.IsAvailable) {
                     var embeddedModes = RynthVNative.ListVocalModes(this);
                     if (embeddedModes.Count > 0) {
                         voice.Styles = embeddedModes.Select(name => new SynthVStyle { Name = name }).ToList();
+                        voice.NativeStylesPending = false;
                     }
                 }
                 ValidateFormat(voiceDir, voice, bankFormat);

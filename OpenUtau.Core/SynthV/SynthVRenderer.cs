@@ -102,7 +102,9 @@ namespace OpenUtau.Core.SynthV {
             && char.IsDigit(abbr[3]);
 
         public static IReadOnlyList<(string Abbr, string Name)> GetVocalModes(USinger? singer) {
-            if (singer is not SynthVSinger sv || sv.Voice?.Styles == null || sv.Voice.Styles.Count == 0) {
+            if (singer is not SynthVSinger sv) return Array.Empty<(string, string)>();
+            if (sv.Voice?.NativeStylesPending == true && !sv.Loaded) sv.EnsureLoaded();
+            if (sv.Voice?.Styles == null || sv.Voice.Styles.Count == 0) {
                 return Array.Empty<(string, string)>();
             }
             var result = new List<(string, string)>();
