@@ -620,7 +620,7 @@
     <value>Remove from list</value>
   </data>
   <data name="Home.Brand.Name" xml:space="preserve">
-    <value>OpenUtau Mobile</value>
+    <value>OpenUtaSynthLoid Mobile</value>
   </data>
   <data name="Home.Recovery.Message" xml:space="preserve">
     <value>Recovered from abnormal exit: </value>
@@ -1115,7 +1115,7 @@
     <value>External libraries and contributors</value>
   </data>
   <data name="About.Contribute" xml:space="preserve">
-    <value>Help improve OpenUtau Mobile</value>
+    <value>Help improve OpenUtaSynthLoid Mobile</value>
   </data>
   <data name="About.Contribute.Desc" xml:space="preserve">
     <value>Report Bugs | Feature Requests | Contribute Code</value>
@@ -1133,7 +1133,7 @@
     <value>Failed to open link</value>
   </data>
   <data name="ErrorDialog.Title" xml:space="preserve">
-    <value>OpenUtau Mobile Runtime Error</value>
+    <value>OpenUtaSynthLoid Mobile Runtime Error</value>
   </data>
   <data name="ErrorDialog.UnknownError" xml:space="preserve">
     <value>Unknown error</value>
@@ -1522,7 +1522,7 @@
     <value>Welcome</value>
   </data>
   <data name="SetupWizard.Step0.Desc" xml:space="preserve">
-    <value>OpenUtau Mobile is a cross-platform singing synthesis editor supporting UTAU, DiffSinger, Vogen and more. Let's take a minute for basic setup so you can start creating.</value>
+    <value>OpenUtaSynthLoid Mobile is a cross-platform singing synthesis editor supporting UTAU, DiffSinger, Vogen and more. Let's take a minute for basic setup so you can start creating.</value>
   </data>
   <data name="SetupWizard.Step0.Skip" xml:space="preserve">
     <value>Skip Setup</value>
@@ -1576,7 +1576,7 @@
     <value>Setup Complete</value>
   </data>
   <data name="SetupWizard.Step3.Desc" xml:space="preserve">
-    <value>You're ready to use OpenUtau Mobile!</value>
+    <value>You're ready to use OpenUtaSynthLoid Mobile!</value>
   </data>
   <data name="SetupWizard.Finish" xml:space="preserve">
     <value>Finish</value>
@@ -2235,7 +2235,7 @@
     <value>Expression graph “{0}” cannot run: {1}</value>
   </data>
   <data name="RendererSettings.Warning.HifiSampler" xml:space="preserve">
-    <value>Warning: This is OpenUtau Mobile’s built-in HIFISAMPLER implementation. We recommend switching to CLASSIC → hifisampler to use the official implementation.</value>
+    <value>Warning: This is OpenUtaSynthLoid Mobile’s built-in HIFISAMPLER implementation. We recommend switching to CLASSIC → hifisampler to use the official implementation.</value>
   </data>
   <data name="RendererSettings.Warning.WorldlineR2" xml:space="preserve">
     <value>Warning: Worldline-R2 is unfinished and deprecated. Its use is not recommended.</value>
@@ -2292,7 +2292,7 @@
     <value>Do you trust the plugin “{0}”?</value>
   </data>
   <data name="PluginManager.TrustMessage" xml:space="preserve">
-    <value>Plugins have the same permissions as this app. Malicious plugins may read or leak personal information, modify or delete files, or perform other harmful actions.&#10;&#10;The OpenUtau Mobile developers are not responsible for plugin behavior. Only install plugins from trusted sources.</value>
+    <value>Plugins have the same permissions as this app. Malicious plugins may read or leak personal information, modify or delete files, or perform other harmful actions.&#10;&#10;The OpenUtaSynthLoid Mobile developers are not responsible for plugin behavior. Only install plugins from trusted sources.</value>
   </data>
   <data name="PluginManager.Continue" xml:space="preserve">
     <value>Continue</value>

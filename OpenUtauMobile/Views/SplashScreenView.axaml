@@ -13,11 +13,13 @@
         <!-- Center content -->
         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="48">
             <!-- App Logo -->
-            <Svg Path="avares://OpenUtauMobile/Assets/logotype.svg"
-                 Css="{DynamicResource SvgCss}"
-                 Width="280"
-                 Stretch="Uniform"
-                 HorizontalAlignment="Center" />
+            <StackPanel Spacing="12" HorizontalAlignment="Center">
+                <Image Source="avares://OpenUtauMobile/Assets/app-icon.png"
+                       Width="120" Height="120" Stretch="Uniform" />
+                <TextBlock Text="{DynamicResource Home.Brand.Name}"
+                           FontSize="24" FontWeight="Bold"
+                           HorizontalAlignment="Center" />
+            </StackPanel>
 
             <!-- Progress section -->
             <StackPanel Spacing="{x:Static foundation:LayoutTokens.SpaceM}" Width="300">

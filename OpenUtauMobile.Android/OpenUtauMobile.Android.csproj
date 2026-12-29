@@ -4,7 +4,7 @@
         <TargetFramework>net11.0-android37.0</TargetFramework>
         <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
         <Nullable>enable</Nullable>
-        <ApplicationTitle>OpenUtau Mobile 预览版</ApplicationTitle>
+        <ApplicationTitle>OpenUtaSynthLoid Mobile</ApplicationTitle>
         <AndroidPackageFormat>apk</AndroidPackageFormat>
         <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
         <AndroidMaxHeapSize>2G</AndroidMaxHeapSize>

@@ -91,7 +91,7 @@ namespace OpenUtauMobile.DesktopUI
         {
             string name = _main.ActiveEditor == null ? string.Empty : Path.GetFileName(DocManager.Inst.Project.FilePath);
             if (_main.ActiveEditor != null && name.Length == 0) name = OpenUtauMobile.Helpers.L.S("FilePicker.DefaultProjectName");
-            Title = "OpenUtau Mobile" + (name.Length == 0 ? string.Empty : " - " + name + (DocManager.Inst.ChangesSaved ? "" : " *"));
+            Title = "OpenUtaSynthLoid Mobile" + (name.Length == 0 ? string.Empty : " - " + name + (DocManager.Inst.ChangesSaved ? "" : " *"));
         }
         public void OnNext(UCommand cmd, bool isUndo)
         {

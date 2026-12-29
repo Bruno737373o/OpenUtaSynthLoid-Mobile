@@ -549,7 +549,7 @@
     <value>Удалить из списка</value>
   </data>
   <data name="Home.Brand.Name" xml:space="preserve">
-    <value>OpenUtau Mobile</value>
+    <value>OpenUtaSynthLoid Mobile</value>
   </data>
   <data name="Home.Recovery.Message" xml:space="preserve">
     <value>Восстановлено после аварийного завершения: </value>
@@ -1035,7 +1035,7 @@
     <value>Сторонние библиотеки и участники</value>
   </data>
   <data name="About.Contribute" xml:space="preserve">
-    <value>Помогите сделать OpenUtau Mobile лучше</value>
+    <value>Помогите сделать OpenUtaSynthLoid Mobile лучше</value>
   </data>
   <data name="About.Contribute.Desc" xml:space="preserve">
     <value>Сообщить об ошибке | Предложить функцию | Внести вклад в код</value>
@@ -1053,7 +1053,7 @@
     <value>Не удалось открыть ссылку</value>
   </data>
   <data name="ErrorDialog.Title" xml:space="preserve">
-    <value>Ошибка выполнения OpenUtau Mobile</value>
+    <value>Ошибка выполнения OpenUtaSynthLoid Mobile</value>
   </data>
   <data name="ErrorDialog.UnknownError" xml:space="preserve">
     <value>Неизвестная ошибка</value>
@@ -1439,7 +1439,7 @@
     <value>Добро пожаловать</value>
   </data>
   <data name="SetupWizard.Step0.Desc" xml:space="preserve">
-    <value>OpenUtau Mobile — это кроссплатформенный редактор синтеза вокала, поддерживающий UTAU, DiffSinger, Vogen и другие движки. Уделите минуту базовой настройке, чтобы начать творить.</value>
+    <value>OpenUtaSynthLoid Mobile — это кроссплатформенный редактор синтеза вокала, поддерживающий UTAU, DiffSinger, Vogen и другие движки. Уделите минуту базовой настройке, чтобы начать творить.</value>
   </data>
   <data name="SetupWizard.Step0.Skip" xml:space="preserve">
     <value>Пропустить</value>
@@ -1493,7 +1493,7 @@
     <value>Настройка завершена</value>
   </data>
   <data name="SetupWizard.Step3.Desc" xml:space="preserve">
-    <value>Вы готовы использовать OpenUtau Mobile!</value>
+    <value>Вы готовы использовать OpenUtaSynthLoid Mobile!</value>
   </data>
   <data name="SetupWizard.Finish" xml:space="preserve">
     <value>Готово</value>
@@ -2187,7 +2187,7 @@
     <value>Невозможно выполнить граф выражений «{0}»: {1}</value>
   </data>
   <data name="RendererSettings.Warning.HifiSampler" xml:space="preserve">
-    <value>Предупреждение: это встроенная реализация HIFISAMPLER в OpenUtau Mobile. Рекомендуем переключиться на CLASSIC → hifisampler, чтобы использовать официальную реализацию.</value>
+    <value>Предупреждение: это встроенная реализация HIFISAMPLER в OpenUtaSynthLoid Mobile. Рекомендуем переключиться на CLASSIC → hifisampler, чтобы использовать официальную реализацию.</value>
   </data>
   <data name="RendererSettings.Warning.WorldlineR2" xml:space="preserve">
     <value>Предупреждение: разработка Worldline-R2 не завершена, и он устарел. Использование не рекомендуется.</value>
@@ -2244,7 +2244,7 @@
     <value>Вы доверяете плагину «{0}»?</value>
   </data>
   <data name="PluginManager.TrustMessage" xml:space="preserve">
-    <value>Плагины имеют те же разрешения, что и приложение. Вредоносные плагины могут читать или раскрывать личную информацию, изменять или удалять файлы либо выполнять другие вредоносные действия.&#10;&#10;Разработчики OpenUtau Mobile не несут ответственности за поведение плагинов. Устанавливайте плагины только из надёжных источников.</value>
+    <value>Плагины имеют те же разрешения, что и приложение. Вредоносные плагины могут читать или раскрывать личную информацию, изменять или удалять файлы либо выполнять другие вредоносные действия.&#10;&#10;Разработчики OpenUtaSynthLoid Mobile не несут ответственности за поведение плагинов. Устанавливайте плагины только из надёжных источников.</value>
   </data>
   <data name="PluginManager.Continue" xml:space="preserve">
     <value>Продолжить</value>
