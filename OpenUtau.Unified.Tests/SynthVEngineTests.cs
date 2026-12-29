@@ -481,9 +481,13 @@ public sealed class SynthVEngineTests {
         Assert.Equal(new[] { "ts", "u" }, SynthVBasePhonemizer.ConvertToPhonemes("tsu", "japanese"));
         Assert.Equal(new[] { "cl", "ky", "a" }, SynthVBasePhonemizer.ConvertToPhonemes("kkya", "japanese"));
         Assert.Equal(new[] { "k", "a", "k", "i" }, SynthVBasePhonemizer.ConvertToPhonemes("か き", "japanese"));
+        Assert.Equal(new[] { "g", "a" }, SynthVBasePhonemizer.ConvertToPhonemes("ｶﾞ", "japanese"));
+        Assert.Equal(new[] { "k", "a", "N", "i" }, SynthVBasePhonemizer.ConvertToPhonemes("kan i", "japanese"));
         Assert.Equal(new[] { "hh", "eh", "l", "ow" }, SynthVBasePhonemizer.ConvertToPhonemes("hello", "english"));
         Assert.Equal(new[] { "hh", "eh", "l", "ow", "w", "er", "l", "d" },
             SynthVBasePhonemizer.ConvertToPhonemes("hello world", "english"));
+        Assert.Equal(new[] { "hh", "eh", "l", "ow", "w", "er", "l", "d" },
+            SynthVBasePhonemizer.ConvertToPhonemes("Hello, world!", "english"));
         Assert.Equal(new[] { "ts`", "U", "N" }, SynthVBasePhonemizer.ConvertToPhonemes("zhong1", "mandarin"));
 
         var auto = new SynthVAutoPhonemizer();
@@ -842,6 +846,8 @@ public sealed class SynthVEngineTests {
             SynthVBasePhonemizer.ConvertToPhonemes("bom dia", "portuguese"));
         Assert.Equal(new[] { "k", "o" }, SynthVBasePhonemizer.ConvertToPhonemes("co", "portuguese"));
         Assert.Equal(new[] { "k", "o", "t", "u" }, SynthVBasePhonemizer.ConvertToPhonemes("coto", "portuguese"));
+        Assert.Equal(new[] { "Z", "en", "tS", "i" }, SynthVBasePhonemizer.ConvertToPhonemes("gente", "portuguese"));
+        Assert.Equal(new[] { "g", "e", "x", "a" }, SynthVBasePhonemizer.ConvertToPhonemes("guerra", "portuguese"));
         var ptDia = SynthVBasePhonemizer.ConvertToPhonemes("dia", "portuguese");
         Assert.Equal(new[] { "dZ", "i", "a" }, ptDia);
 

@@ -114,6 +114,7 @@ namespace OpenUtauMobile.Services
             CancellationToken token)
         {
             Directory.CreateDirectory(stagingRoot);
+            token.ThrowIfCancellationRequested();
 
             // Auto-route direct single-file SynthV / Vocaloid installer packages regardless of chosen entry.
             string sourceExt = Path.GetExtension(source).ToLowerInvariant();
@@ -144,19 +145,13 @@ namespace OpenUtauMobile.Services
             }
             else if (installer.IsArchive)
             {
-                string? detectedKind = DetectArchivePayloadKind(source, archiveEncoding);
-                if (detectedKind == "windows-editor")
-                {
-                    throw new InvalidDataException(WindowsEditorPackageMessage);
-                }
+                string? detectedKind = await ExtractCleanArchiveAsync(source, stagingRoot, null, archiveEncoding, progress, token);
                 if (detectedKind == "synthv")
                 {
-                    await ExtractCleanArchiveAsync(source, stagingRoot, "SynthVBank", archiveEncoding, progress, token);
                     await NormalizeStagedSynthVDirectoriesAsync(stagingRoot, progress, token);
                 }
                 else if (detectedKind == "vocaloid")
                 {
-                    await ExtractCleanArchiveAsync(source, stagingRoot, "VocaloidBank", archiveEncoding, progress, token);
                     NormalizeStagedVocaloidDirectories(stagingRoot);
                 }
                 else
@@ -394,16 +389,16 @@ namespace OpenUtauMobile.Services
             }
         }
 
-        /// <summary>Extracts a SynthV or Vocaloid archive without creating spurious UTAU character.txt/yaml files.</summary>
-        private static async Task ExtractCleanArchiveAsync(
+        /// <summary>在同一个归档中识别并解包声库；通用入口遇到其他格式时交还给上游安装器。</summary>
+        private static async Task<string?> ExtractCleanArchiveAsync(
             string archivePath,
             string stagingRoot,
-            string fallbackFolder,
+            string? fallbackFolder,
             Encoding archiveEncoding,
             IProgress<(double Percent, string Message)> progress,
             CancellationToken token)
         {
-            await Task.Run(() =>
+            return await Task.Run(() =>
             {
                 var readerOptions = new ReaderOptions
                 {
@@ -412,11 +407,24 @@ namespace OpenUtauMobile.Services
                 var extractionOptions = new ExtractionOptions { Overwrite = true };
                 using var stream = File.OpenRead(archivePath);
                 using var archive = ArchiveFactory.OpenArchive(stream, readerOptions);
-                var entries = archive.Entries.Where(e => !string.IsNullOrEmpty(e.Key)).ToList();
-                if (DetectArchiveEntryKind(entries.Where(e => !e.IsDirectory).Select(e => e.Key!)) == "windows-editor")
+                List<IArchiveEntry> entries = [];
+                foreach (var entry in archive.Entries)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!string.IsNullOrEmpty(entry.Key)) entries.Add(entry);
+                }
+                string? kind = DetectArchiveEntryKind(entries.Where(e => !e.IsDirectory).Select(e => e.Key!), token);
+                if (kind == "windows-editor")
                 {
                     throw new InvalidDataException(WindowsEditorPackageMessage);
                 }
+                fallbackFolder ??= kind switch
+                {
+                    "synthv" => "SynthVBank",
+                    "vocaloid" => "VocaloidBank",
+                    _ => null,
+                };
+                if (fallbackFolder == null) return null;
 
                 // If archive has files at root (no single enclosing directory), wrap in a folder named after archive.
                 bool hasRootFiles = entries.Any(e => !e.IsDirectory && !e.Key!.Contains('/') && !e.Key.Contains('\\'));
@@ -438,6 +446,7 @@ namespace OpenUtauMobile.Services
                     entry.WriteToFile(dest, extractionOptions);
                     progress.Report((done * 70.0 / total, fixedKey));
                 }
+                return kind;
             }, token);
         }
 
@@ -453,27 +462,7 @@ namespace OpenUtauMobile.Services
         private const string WindowsEditorPackageMessage =
             "This package contains Windows editor or runtime executables rather than a voicebank. Import the original voicebank package; Windows executables cannot run as Android voice engines.";
 
-        /// <summary>Inspects archive entry names to detect SynthV or Vocaloid installers chosen under a generic archive entry.</summary>
-        private static string? DetectArchivePayloadKind(string archivePath, Encoding archiveEncoding)
-        {
-            try
-            {
-                var readerOptions = new ReaderOptions
-                {
-                    ArchiveEncoding = new ArchiveEncoding { Forced = archiveEncoding },
-                };
-                using var stream = File.OpenRead(archivePath);
-                using var archive = ArchiveFactory.OpenArchive(stream, readerOptions);
-                return DetectArchiveEntryKind(archive.Entries.Where(entry => !entry.IsDirectory && !string.IsNullOrEmpty(entry.Key))
-                    .Select(entry => entry.Key!));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        private static string? DetectArchiveEntryKind(IEnumerable<string> filePaths)
+        private static string? DetectArchiveEntryKind(IEnumerable<string> filePaths, CancellationToken token)
         {
             bool hasUtauOrDs = false;
             bool hasSynthVMarker = false;
@@ -483,6 +472,7 @@ namespace OpenUtauMobile.Services
 
             foreach (string path in filePaths)
             {
+                token.ThrowIfCancellationRequested();
                 string fileName = Path.GetFileName(path.Replace('\\', '/'));
                 if (string.IsNullOrEmpty(fileName)) continue;
                 string extension = Path.GetExtension(fileName);

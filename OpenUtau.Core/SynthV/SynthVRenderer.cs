@@ -179,36 +179,39 @@ namespace OpenUtau.Core.SynthV {
 
         private RenderResult RenderRynthV(RenderPhrase phrase, SynthVSinger singer, CancellationTokenSource cancellation) {
             cancellation.Token.ThrowIfCancellationRequested();
-            var result = EmptyRender(phrase);
             if (!RynthVNative.TryRender(phrase, singer, out var samples, out uint rate, out double startSeconds, out string error)) {
                 Log.Warning("SynthVRenderer: RynthVX rendering failed for {Id}: {Error}", singer.Id, error);
-                return result;
+                return EmptyRender(phrase);
             }
             cancellation.Token.ThrowIfCancellationRequested();
-            if (rate != OutputSampleRate) samples = Resample(samples, checked((int)rate), OutputSampleRate);
-            int offset = (int)Math.Round(startSeconds * OutputSampleRate);
-            int source = Math.Max(0, -offset);
-            int destination = Math.Max(0, offset);
-            int count = Math.Min(samples.Length - source, result.samples.Length - destination);
-            if (count > 0) Array.Copy(samples, source, result.samples, destination, count);
-            Renderers.ApplyDynamics(phrase, result);
-            return result;
+            return AlignNativeRender(phrase, samples, rate, startSeconds);
         }
 
         private RenderResult RenderR2Std(RenderPhrase phrase, SynthVSinger singer, CancellationTokenSource cancellation) {
             cancellation.Token.ThrowIfCancellationRequested();
-            var result = EmptyRender(phrase);
             if (!RynthVNative.TryRenderR2Std(phrase, singer, out var samples, out uint rate, out double startSeconds, out string error)) {
                 Log.Warning("SynthVRenderer: RynthVX R2Std rendering failed for {Id}: {Error}", singer.Id, error);
-                return result;
+                return EmptyRender(phrase);
             }
             cancellation.Token.ThrowIfCancellationRequested();
+            return AlignNativeRender(phrase, samples, rate, startSeconds);
+        }
+
+        /// <summary>原生输出已对齐时直接复用采样数组，减少长乐句的内存分配和复制。</summary>
+        private RenderResult AlignNativeRender(RenderPhrase phrase, float[] samples, uint rate, double startSeconds) {
             if (rate != OutputSampleRate) samples = Resample(samples, checked((int)rate), OutputSampleRate);
+            var result = Layout(phrase);
+            int sampleCount = Math.Max(0, (int)(result.estimatedLengthMs * OutputSampleRate / 1000.0));
             int offset = (int)Math.Round(startSeconds * OutputSampleRate);
-            int source = Math.Max(0, -offset);
-            int destination = Math.Max(0, offset);
-            int count = Math.Min(samples.Length - source, result.samples.Length - destination);
-            if (count > 0) Array.Copy(samples, source, result.samples, destination, count);
+            if (offset == 0 && samples.Length == sampleCount) {
+                result.samples = samples;
+            } else {
+                result.samples = new float[sampleCount];
+                int source = Math.Max(0, -offset);
+                int destination = Math.Max(0, offset);
+                int count = Math.Min(samples.Length - source, result.samples.Length - destination);
+                if (count > 0) Array.Copy(samples, source, result.samples, destination, count);
+            }
             Renderers.ApplyDynamics(phrase, result);
             return result;
         }

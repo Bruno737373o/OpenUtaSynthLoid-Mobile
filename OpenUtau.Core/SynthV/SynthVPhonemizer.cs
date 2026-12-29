@@ -102,7 +102,7 @@ namespace OpenUtau.Core.SynthV {
         }
 
         public static List<string> ConvertToPhonemes(string lyric, string language) {
-            string cleaned = lyric.Trim();
+            string cleaned = lyric.Trim().Normalize(NormalizationForm.FormKC);
             if (string.IsNullOrEmpty(cleaned)) return new List<string> { "sil" };
 
             string normalizedLanguage = SynthVSinger.NormalizeLanguage(language);
@@ -116,7 +116,7 @@ namespace OpenUtau.Core.SynthV {
                     return [.. words.SelectMany(ConvertEnglish)];
                 }
                 if (normalizedLanguage == "japanese" && words.Any(word => !JapanesePhones.Contains(word))) {
-                    return ConvertJapanese(string.Concat(words));
+                    return [.. words.SelectMany(ConvertJapanese)];
                 }
                 return [.. words];
             }
@@ -314,7 +314,8 @@ namespace OpenUtau.Core.SynthV {
         }
 
         private static List<string> ConvertEnglish(string text) {
-            string lower = text.Trim().ToLowerInvariant();
+            string lower = text.Trim().ToLowerInvariant().Replace('’', '\'')
+                .Trim('.', ',', '!', '?', ';', ':', '"', '“', '”');
             if (EnCommonWords.TryGetValue(lower, out var mapped)) {
                 return mapped.ToList();
             }
@@ -537,7 +538,7 @@ namespace OpenUtau.Core.SynthV {
                     case 'ô': phones.Add("o"); break;
                     case 'õ': phones.Add("on"); break;
                     case 'u': case 'ú': case 'ü': phones.Add("u"); break;
-                    case 'p': case 'b': case 't': case 'd': case 'k': case 'g':
+                    case 'p': case 'b': case 't': case 'd': case 'k':
                     case 'f': case 'v': case 'm': case 'n': case 'w': case 'z':
                         phones.Add(c.ToString());
                         break;
@@ -560,6 +561,9 @@ namespace OpenUtau.Core.SynthV {
                         break;
                     case 'ç':
                         phones.Add("s");
+                        break;
+                    case 'g':
+                        phones.Add(i < lower.Length && lower[i] is 'e' or 'i' or 'é' or 'ê' or 'í' ? "Z" : "g");
                         break;
                     case 'j':
                         phones.Add("Z");
