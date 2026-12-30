@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using OpenUtau.Api;
 using OpenUtau.Core.SynthV;
 using OpenUtau.Core.Ustx;
@@ -75,7 +76,8 @@ namespace OpenUtau.Core.Vocaloid {
             int colon = lyric.IndexOfAny([':', '：']);
             if (colon > 0 && colon < lyric.Length - 1) {
                 string prefix = lyric[..colon].Trim().ToLowerInvariant();
-                if (prefix is "ja" or "jp" or "en" or "zh" or "cn" or "ko" or "kr" or "es" or "sp" or "pt" or "pt-br") {
+                if (prefix is "ja" or "jp" or "en" or "eng" or "english" or "en-us" or "en-gb"
+                    or "zh" or "cn" or "ko" or "kr" or "es" or "sp" or "pt" or "pt-br") {
                     language = VocaloidBankReader.NormalizeLanguage(prefix);
                     lyric = lyric[(colon + 1)..].Trim();
                 }
@@ -94,11 +96,15 @@ namespace OpenUtau.Core.Vocaloid {
         public static string ConvertToVocaloidXSampa(string lyric, string lang) {
             var parsed = ParseLyric(lyric);
             if (parsed.Phonemes != null) return parsed.Phonemes;
-            string trimmed = parsed.Lyric;
+            string trimmed = parsed.Lyric.Normalize(NormalizationForm.FormKC);
             if (string.IsNullOrEmpty(trimmed)) return "a";
-            if (trimmed.Contains(' ')) return trimmed;
 
             string normLang = parsed.Language ?? VocaloidBankReader.NormalizeLanguage(lang);
+            string[] words = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            // 英文多词歌词需要逐词转换，只有完整的音素序列才保留原始输入。
+            if (words.Length > 1 && (normLang != "en" || words.All(EnglishXsampaTokens.Contains))) {
+                return string.Join(" ", words);
+            }
             return normLang switch {
                 "ja" => ConvertJapanese(trimmed),
                 "en" => ConvertEnglish(trimmed),
@@ -168,27 +174,74 @@ namespace OpenUtau.Core.Vocaloid {
         }
 
         private static string ConvertEnglish(string trimmed) {
-            string lower = trimmed.ToLowerInvariant();
+            string normalized = trimmed.Replace('’', '\'').Replace('‘', '\'');
+            var words = normalized.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            var phones = new List<string>();
+            foreach (string word in words) {
+                string lower = word.Trim(' ', '.', ',', '!', '?', ';', ':', '"', '“', '”', '(', ')', '[', ']')
+                    .ToLowerInvariant();
+                if (lower.Length == 0 || !lower.Any(char.IsLetterOrDigit)) continue;
+                phones.Add(ConvertEnglishWord(lower));
+            }
+            return phones.Count == 0 ? "Sil" : string.Join(" ", phones);
+        }
+
+        private static string ConvertEnglishWord(string lower) {
             if (EnWordToXSampa.TryGetValue(lower, out string? exact)) return exact;
             var svPhones = SynthVBasePhonemizer.ConvertToPhonemes(lower, "english");
-            var mapped = svPhones.Select(p => ArpabetToVocaloidXSampa.TryGetValue(p, out string? x) ? x : p);
+            var mapped = new List<string>(svPhones.Count);
+            for (int i = 0; i < svPhones.Count; i++) {
+                string phone = svPhones[i];
+                // 英语闭音节中的 r 音使用 VOCALOID 的卷舌元音，避免把韵尾当作独立重读音。
+                if (i + 1 < svPhones.Count && svPhones[i + 1] == "r"
+                    && (i + 2 == svPhones.Count || !EnglishArpabetVowels.Contains(svPhones[i + 2]))
+                    && EnglishRhoticVowels.TryGetValue(phone, out string? rhotic)) {
+                    mapped.Add(rhotic);
+                    i++;
+                } else {
+                    mapped.Add(ArpabetToVocaloidXSampa.TryGetValue(phone, out string? x) ? x : phone);
+                }
+            }
             return string.Join(" ", mapped);
         }
 
         private static readonly Dictionary<string, string> EnWordToXSampa = new(StringComparer.OrdinalIgnoreCase) {
-            ["hello"] = "h e l @U", ["world"] = "w @r l d", ["love"] = "l V v",
-            ["sing"] = "s I N", ["you"] = "j u", ["me"] = "m i", ["my"] = "m aI",
-            ["the"] = "D @", ["to"] = "t u", ["and"] = "{ n d", ["la"] = "l Q",
-            ["ah"] = "Q", ["oh"] = "@U", ["star"] = "s t Q r", ["dream"] = "d r i m",
+            ["hello"] = "h @ l @U", ["world"] = "w @r l d", ["love"] = "l V v",
+            ["sing"] = "s I N", ["you"] = "j u:", ["me"] = "m i:", ["my"] = "m aI",
+            ["the"] = "D @", ["to"] = "t u:", ["and"] = "{ n d", ["la"] = "l Q",
+            ["ah"] = "Q", ["oh"] = "@U", ["star"] = "s t Q@", ["dream"] = "d r i: m",
+            ["a"] = "@", ["i"] = "aI", ["we"] = "w i:", ["she"] = "S i:",
+            ["he"] = "h i:", ["about"] = "@ b aU t", ["away"] = "@ w eI",
+            ["don't"] = "d @U n t", ["can't"] = "k { n t", ["i'm"] = "aI m",
+            ["it's"] = "I t s", ["we're"] = "w I@", ["you're"] = "j U@",
         };
 
         private static readonly Dictionary<string, string> ArpabetToVocaloidXSampa = new(StringComparer.OrdinalIgnoreCase) {
-            ["aa"] = "Q", ["ae"] = "{", ["ah"] = "V", ["ao"] = "O", ["aw"] = "aU",
+            ["aa"] = "Q", ["ae"] = "{", ["ah"] = "V", ["ao"] = "O:", ["aw"] = "aU",
             ["ax"] = "@", ["ay"] = "aI", ["eh"] = "e", ["er"] = "@r", ["ey"] = "eI",
-            ["ih"] = "I", ["iy"] = "i", ["ow"] = "@U", ["oy"] = "OI", ["uh"] = "U",
-            ["uw"] = "u", ["hh"] = "h", ["sh"] = "S", ["ch"] = "tS", ["jh"] = "dZ",
+            ["ih"] = "I", ["iy"] = "i:", ["ow"] = "@U", ["oy"] = "OI", ["uh"] = "U",
+            ["uw"] = "u:", ["hh"] = "h", ["sh"] = "S", ["ch"] = "tS", ["jh"] = "dZ",
             ["th"] = "T", ["dh"] = "D", ["ng"] = "N", ["y"] = "j",
             ["dx"] = "4", ["zh"] = "Z", ["q"] = "?", ["dr"] = "d r", ["tr"] = "t r",
+        };
+
+        private static readonly HashSet<string> EnglishArpabetVowels = new(StringComparer.Ordinal) {
+            "aa", "ae", "ah", "ao", "aw", "ax", "ay", "eh", "er", "ey",
+            "ih", "iy", "ow", "oy", "uh", "uw",
+        };
+
+        private static readonly Dictionary<string, string> EnglishRhoticVowels = new(StringComparer.Ordinal) {
+            ["aa"] = "Q@", ["ao"] = "O@", ["eh"] = "e@", ["ih"] = "I@",
+            ["iy"] = "I@", ["uh"] = "U@",
+        };
+
+        // VOCALOID 英语符号区分大小写；保留旧工程中手写的短符号。
+        private static readonly HashSet<string> EnglishXsampaTokens = new(StringComparer.Ordinal) {
+            "@", "V", "e", "I", "i:", "{", "O:", "Q", "U", "u:", "@r",
+            "eI", "aI", "OI", "@U", "aU", "I@", "e@", "U@", "O@", "Q@",
+            "w", "j", "b", "d", "g", "bh", "dh", "gh", "dZ", "v", "D", "z", "Z",
+            "m", "n", "N", "r", "l", "l0", "p", "t", "k", "ph", "th", "kh",
+            "tS", "f", "T", "s", "S", "h", "4", "@l", "?", "Sil", "br", "Asp", "i", "u", "O",
         };
 
         private static string ToHiragana(string input) {

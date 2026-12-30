@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include "phoneme_tokens.h"
 
 #if VOCALOID_FAMILY == 7
 #define VOCALOID_ENTRY(name) v7_##name
@@ -22,6 +23,12 @@ const char* VOCALOID_ENTRY(last_error)();
 }
 
 int main(int argc, char** argv) {
+    const std::vector<std::string> expected = {"sh", "i:", "p"};
+    if (vocaloid_phones::split("en:sh i: p") != expected
+        || vocaloid_phones::split("sh i: p") != expected
+        || !vocaloid_phones::is_english_vowel("i:")
+        || !vocaloid_phones::is_english_vowel("O:")
+        || vocaloid_phones::is_english_vowel("p")) return 4;
     if (argc != 2 || VOCALOID_ENTRY(abi_version)() != 1) return 1;
     void* handle = VOCALOID_ENTRY(voice_open)(argv[1]);
     if (!handle) return 2;

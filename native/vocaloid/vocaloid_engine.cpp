@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "phoneme_tokens.h"
 
 #ifndef VOCALOID_FAMILY
 #define VOCALOID_FAMILY 4
@@ -272,13 +273,13 @@ struct DaisyDatabase {
 
     int resolve_phone_id(const std::string& raw) const {
         std::string s = trim(raw);
-        auto colon = s.find(':');
-        if (colon != std::string::npos) s = trim(s.substr(colon + 1));
+        s = trim(std::string(vocaloid_phones::strip_language_prefix(s)));
         if (s.empty()) return -1;
         auto it = exact_phone_to_id.find(s);
         if (it != exact_phone_to_id.end()) return static_cast<int>(it->second);
         std::string low = to_lower(s);
         static const std::unordered_map<std::string, std::string> aliases = {
+            {"i:", "i"}, {"u:", "u"}, {"o:", "O"},
             {"u", "M"}, {"uw", "M"}, {"r", "4"}, {"l", "4"}, {"sh", "S"}, {"ch", "tS"},
             {"ny", "J"}, {"hy", "C"}, {"f", "p\\"}, {"ph", "p"}, {"kh", "k"}, {"th", "t"},
             {"sil", "Sil"}, {"pau", "Sil"}, {"sp", "Sil"}, {"br", "Asp"}, {"ap", "Asp"},
@@ -671,9 +672,7 @@ struct FormantSpec {
 };
 
 FormantSpec formant_for_token(const std::string& raw) {
-    std::string t = raw;
-    auto colon = t.find(':');
-    if (colon != std::string::npos) t = t.substr(colon + 1);
+    std::string t(vocaloid_phones::strip_language_prefix(raw));
     std::string low = to_lower(trim(t));
 
     // Vowels (Japanese/English/Spanish/Portuguese/Mandarin/Korean X-SAMPA & ARPAbet)
@@ -763,19 +762,7 @@ struct RenderScore {
 };
 
 std::vector<std::string> split_phones(const std::string& raw) {
-    std::string s = raw;
-    auto colon = s.find(':');
-    if (colon != std::string::npos) s = s.substr(colon + 1);
-    std::vector<std::string> out;
-    size_t i = 0;
-    while (i < s.size()) {
-        while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
-        size_t j = i;
-        while (j < s.size() && s[j] != ' ' && s[j] != '\t') ++j;
-        if (j > i) out.push_back(s.substr(i, j - i));
-        i = j;
-    }
-    return out;
+    return vocaloid_phones::split(raw);
 }
 
 const WavSample* find_wav_sample(const VoiceHandle& h, const RenderNote& note, const std::vector<std::string>& phones) {
@@ -1032,8 +1019,21 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
     const double target_hz = 440.0 * std::pow(2.0, (note.midi_tone - 69.0) / 12.0);
     const int sil_id = db.resolve_phone_id("Sil");
     const size_t total_len = end_idx - start_idx;
-    const int vowel_id = ids.back();
-    out_last_phone_id = vowel_id;
+    size_t nucleus = ids.size() - 1;
+    if (note.language == "en") {
+        for (size_t i = ids.size(); i-- > 0;) {
+            if (vocaloid_phones::is_english_vowel(db.phonemes[ids[i]])) {
+                nucleus = i;
+                break;
+            }
+        }
+    }
+    const int vowel_id = ids[nucleus];
+    out_last_phone_id = ids.back();
+    size_t coda_count = ids.size() - nucleus - 1;
+    size_t coda_length = coda_count == 0 ? 0
+        : std::min<size_t>(total_len / 4, static_cast<size_t>(0.09 * sr));
+    size_t sustain_end = end_idx - coda_length;
 
     // 1. Render diphone transitions (prev -> first, and consonant(s) -> vowel).
     size_t cursor = start_idx;
@@ -1041,7 +1041,7 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
     bool rendered_any = false;
     int prev = prev_phone_id >= 0 ? prev_phone_id : (sil_id >= 0 ? sil_id : ids.front());
 
-    for (size_t k = 0; k < ids.size(); ++k) {
+    for (size_t k = 0; k <= nucleus; ++k) {
         int cur = ids[k];
         auto ait = db.articulations.find(DaisyDatabase::pair_key(static_cast<uint32_t>(prev), static_cast<uint32_t>(cur)));
         if (ait == db.articulations.end() && sil_id >= 0 && prev != sil_id) {
@@ -1050,15 +1050,15 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
         if (ait != db.articulations.end()) {
             if (const DaisyUnit* u = db.pick_closest(ait->second, target_hz)) {
                 if (auto pcm = db.load_unit_pcm(*u)) {
-                    size_t seg_len = (k + 1 < ids.size())
-                        ? std::min<size_t>(max_onset / std::max<size_t>(1, ids.size() - 1), pcm->pcm.size())
+                    size_t seg_len = (k < nucleus)
+                        ? std::min<size_t>(max_onset / std::max<size_t>(1, nucleus), pcm->pcm.size())
                         : std::min<size_t>(std::min<size_t>(total_len / 2, static_cast<size_t>(0.095 * sr)), pcm->pcm.size());
-                    if (seg_len > 0 && cursor < end_idx) {
-                        mix_daisy_slice(*pcm, cursor, std::min(seg_len, end_idx - cursor), note, score,
-                                        /*loop_sustain=*/false, /*pitch_track=*/(k + 1 == ids.size()), mix, sr);
+                    if (seg_len > 0 && cursor < sustain_end) {
+                        mix_daisy_slice(*pcm, cursor, std::min(seg_len, sustain_end - cursor), note, score,
+                                        /*loop_sustain=*/false, /*pitch_track=*/(k == nucleus), mix, sr);
                         rendered_any = true;
-                        if (k + 1 < ids.size()) {
-                            cursor = std::min(end_idx, cursor + (seg_len * 3) / 4);
+                        if (k < nucleus) {
+                            cursor = std::min(sustain_end, cursor + (seg_len * 3) / 4);
                         }
                     }
                 }
@@ -1072,9 +1072,9 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
     if (sit != db.stationary.end()) {
         if (const DaisyUnit* u = db.pick_closest(sit->second, target_hz)) {
             if (auto pcm = db.load_unit_pcm(*u)) {
-                size_t sustain_start = std::min(cursor, end_idx);
-                if (sustain_start < end_idx) {
-                    mix_daisy_slice(*pcm, sustain_start, end_idx - sustain_start, note, score,
+                size_t sustain_start = std::min(cursor, sustain_end);
+                if (sustain_start < sustain_end) {
+                    mix_daisy_slice(*pcm, sustain_start, sustain_end - sustain_start, note, score,
                                     /*loop_sustain=*/true, /*pitch_track=*/true, mix, sr);
                     rendered_any = true;
                 }
@@ -1087,9 +1087,30 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
             if (ait != db.articulations.end()) {
                 if (const DaisyUnit* u = db.pick_closest(ait->second, target_hz)) {
                     if (auto pcm = db.load_unit_pcm(*u)) {
-                        mix_daisy_slice(*pcm, start_idx, total_len, note, score, false, false, mix, sr);
+                        mix_daisy_slice(*pcm, start_idx, sustain_end - start_idx, note, score, false, false, mix, sr);
                         rendered_any = true;
                     }
+                }
+            }
+        }
+    }
+
+    // 英语闭音节的韵尾在持续元音结束后使用原始音库的过渡音。
+    for (size_t k = 0; k < coda_count; ++k) {
+        int from = ids[nucleus + k];
+        int to = ids[nucleus + k + 1];
+        auto articulation = db.articulations.find(DaisyDatabase::pair_key(from, to));
+        if (articulation == db.articulations.end() && sil_id >= 0) {
+            articulation = db.articulations.find(DaisyDatabase::pair_key(sil_id, to));
+        }
+        if (articulation == db.articulations.end()) continue;
+        if (const DaisyUnit* unit = db.pick_closest(articulation->second, target_hz)) {
+            if (auto pcm = db.load_unit_pcm(*unit)) {
+                size_t start = sustain_end + coda_length * k / coda_count;
+                size_t end = sustain_end + coda_length * (k + 1) / coda_count;
+                if (start < end) {
+                    mix_daisy_slice(*pcm, start, end - start, note, score, false, false, mix, sr);
+                    rendered_any = true;
                 }
             }
         }

@@ -269,6 +269,17 @@ public sealed class VocaloidEngineTests {
         Assert.Equal("zh", parsed.Language);
         Assert.Equal("字", parsed.Lyric);
         Assert.Equal("ts i", parsed.Phonemes);
+        Assert.Equal("S i: p", VocaloidPhonemizer.ConvertToVocaloidXSampa("sheep[S i: p]", "en"));
+        Assert.Equal("S i: p", VocaloidPhonemizer.ConvertToVocaloidXSampa("S i: p", "en"));
+
+        var english = phonemizer.Process([new Phonemizer.Note { lyric = "en-US:hello, world!", duration = 240 }],
+            null, null, null, null, []);
+        Assert.Equal("en:h @ l @U w @r l d", english.phonemes[0].phoneme);
+        Assert.Equal("d @U n t", VocaloidPhonemizer.ConvertToVocaloidXSampa("Don’t!", "en"));
+        Assert.Equal("j u:", VocaloidPhonemizer.ConvertToVocaloidXSampa("you", "en"));
+        Assert.Equal("d r i: m", VocaloidPhonemizer.ConvertToVocaloidXSampa("dream", "en"));
+        Assert.Equal("k O: l", VocaloidPhonemizer.ConvertToVocaloidXSampa("call", "en"));
+        Assert.Equal("s t Q@", VocaloidPhonemizer.ConvertToVocaloidXSampa("star", "en"));
     }
 
     [Fact]
@@ -284,6 +295,13 @@ public sealed class VocaloidEngineTests {
             Assert.Equal("し", (string?)note["lyric"]);
             Assert.Equal("s i", (string?)note["phoneme"]);
             Assert.Equal("ja", (string?)note["language"]);
+
+            var englishPhrase = TestFixtures.CreateRenderPhrase(singer, renderer, ("en:sheep[S i: p]", 0, 480, 60));
+            var englishScore = JObject.Parse(VocaloidRenderer.BuildScoreJson(englishPhrase));
+            var englishNote = Assert.Single((JArray)englishScore["notes"]!);
+            Assert.Equal("sheep", (string?)englishNote["lyric"]);
+            Assert.Equal("S i: p", (string?)englishNote["phoneme"]);
+            Assert.Equal("en", (string?)englishNote["language"]);
         } finally {
             TestFixtures.SafeDelete(temp);
         }
@@ -297,7 +315,7 @@ public sealed class VocaloidEngineTests {
         Assert.Equal("t' i", VocaloidPhonemizer.ConvertToVocaloidXSampa("ティ", "ja"));
 
         // English, Mandarin, Korean, Portuguese (Miku V6, NurseRobot_TypeT, Ling Yao, multilingual V6)
-        Assert.Equal("h e l @U", VocaloidPhonemizer.ConvertToVocaloidXSampa("hello", "en"));
+        Assert.Equal("h @ l @U", VocaloidPhonemizer.ConvertToVocaloidXSampa("hello", "en"));
         Assert.Equal("l i N", VocaloidPhonemizer.ConvertToVocaloidXSampa("灵", "zh"));
         Assert.Equal("s 6 4 6 N", VocaloidPhonemizer.ConvertToVocaloidXSampa("사랑", "ko"));
         Assert.Contains("s", VocaloidPhonemizer.ConvertToVocaloidXSampa("são", "pt"));

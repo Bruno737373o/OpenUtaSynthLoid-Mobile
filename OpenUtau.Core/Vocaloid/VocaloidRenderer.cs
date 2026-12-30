@@ -133,11 +133,11 @@ namespace OpenUtau.Core.Vocaloid {
                 foreach (var p in phrase.phones) {
                     if (string.IsNullOrWhiteSpace(p.phoneme) || p.phoneme is "+" or "+~" or "-") continue;
                     string sym = p.phoneme.Trim();
-                    string lang = "ja";
-                    int colon = sym.IndexOf(':');
-                    if (colon > 0 && colon < sym.Length - 1) {
-                        lang = VocaloidBankReader.NormalizeLanguage(sym[..colon]);
-                        sym = sym[(colon + 1)..].Trim();
+                    string lang = (phrase.singer as VocaloidSinger)?.DefaultLanguage ?? "ja";
+                    var parsedPhone = VocaloidPhonemizer.ParseLyric(sym);
+                    if (parsedPhone.Language != null) {
+                        lang = parsedPhone.Language;
+                        sym = parsedPhone.Lyric;
                     }
                     if (!phonesByNote.TryGetValue(p.noteIndex, out var entry)) {
                         entry = (lang, new List<string>());
@@ -184,10 +184,12 @@ namespace OpenUtau.Core.Vocaloid {
                     int midiTone = Math.Clamp((int)Math.Round(n.adjustedTone > 0 ? n.adjustedTone : n.tone), 0, 127);
 
                     string lang = parsed.Language ?? (phrase.singer as VocaloidSinger)?.DefaultLanguage ?? "ja";
-                    string phoneme = parsed.Phonemes ?? VocaloidPhonemizer.ConvertToVocaloidXSampa(lyric, lang);
+                    string phoneme;
                     if (phonesByNote.TryGetValue(i, out var pEntry) && pEntry.Phones.Count > 0) {
                         lang = pEntry.Lang;
                         phoneme = string.Join(" ", pEntry.Phones);
+                    } else {
+                        phoneme = parsed.Phonemes ?? VocaloidPhonemizer.ConvertToVocaloidXSampa(lyric, lang);
                     }
 
                     mergedNotes.Add((startSec, durationSec, midiTone, lyric, phoneme, lang));

@@ -459,7 +459,7 @@ namespace OpenUtau.Core.Vocaloid {
             string norm = (raw ?? string.Empty).Trim().ToLowerInvariant();
             return norm switch {
                 "jp" or "jpn" or "ja" or "japanese" => "ja",
-                "en" or "eng" or "english" => "en",
+                "en" or "eng" or "english" or "en-us" or "en-gb" or "en-au" or "en-ca" => "en",
                 "zh" or "cn" or "zh-cn" or "cmn" or "mandarin" or "chinese" => "zh",
                 "ko" or "kr" or "kor" or "korean" => "ko",
                 "es" or "sp" or "spa" or "spanish" => "es",
