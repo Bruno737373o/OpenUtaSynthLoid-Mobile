@@ -69,16 +69,14 @@ public sealed class UnifiedMobileIntegrationTests {
                 temp, new Progress<(double, string)>(), CancellationToken.None);
             var bank = Assert.Single(VocaloidBankReader.ScanDirectory(temp));
             Assert.Equal(VocaloidBankFamily.Vocaloid6, bank.Family);
-            Assert.True(bank.RequiresVocaloidRuntime);
+            Assert.True(bank.IsOpenV6Ready);
+            Assert.False(bank.RequiresVocaloidRuntime);
             Assert.Equal(new[] { "HATSUNE_MIKU_V6_ORIGINAL", "HATSUNE_MIKU_V6_SOFT" }, bank.Speakers);
             Assert.Equal(2, Directory.EnumerateFiles(bank.Directory, "*.vtb2", SearchOption.AllDirectories).Count());
             Assert.Equal(2, Directory.EnumerateFiles(bank.Directory, "*.vpit", SearchOption.AllDirectories).Count());
             Assert.Equal(2, Directory.EnumerateFiles(bank.Directory, "*.vtmg", SearchOption.AllDirectories).Count());
             using var singer = new VocaloidSinger(bank);
-            Assert.Contains("licensed runtime unavailable", singer.OtherInfo);
-            Assert.False(VocaloidNativeBridge.TryRenderPhrase(bank.Family, bank.Directory, "{}", out var samples, out var error));
-            Assert.Empty(samples);
-            Assert.Contains("licensed", error);
+            Assert.Contains("Native OpenV6 neural engine ready", singer.OtherInfo);
         } finally {
             TestFixtures.SafeDelete(temp);
         }

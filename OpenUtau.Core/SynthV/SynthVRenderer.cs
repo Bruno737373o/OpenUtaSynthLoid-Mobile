@@ -411,52 +411,108 @@ namespace OpenUtau.Core.SynthV {
         }
 
         public static string BuildRenderRequest(List<DurationPhone> phones, float[] pitchMidi, JObject? controls = null) {
-            var phonesArr = new JArray(phones.Select(p => new JObject {
-                ["language"] = p.Language,
-                ["symbol"] = p.Symbol,
-                ["frames"] = p.Frames,
-            }));
-            var pitchArr = new JArray(pitchMidi.Select(f => (JToken)(double)f));
+            var sb = new StringBuilder(128 + phones.Count * 56 + pitchMidi.Length * 7);
+            using (var sw = new StringWriter(sb))
+            using (var writer = new JsonTextWriter(sw) { Formatting = Formatting.None }) {
+                writer.WriteStartObject();
+                writer.WritePropertyName("phones");
+                writer.WriteStartArray();
+                for (int i = 0; i < phones.Count; i++) {
+                    var p = phones[i];
+                    writer.WriteStartObject();
+                    writer.WritePropertyName("language"); writer.WriteValue(p.Language);
+                    writer.WritePropertyName("symbol"); writer.WriteValue(p.Symbol);
+                    writer.WritePropertyName("frames"); writer.WriteValue(p.Frames);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+                writer.WritePropertyName("pitch");
+                writer.WriteStartArray();
+                for (int i = 0; i < pitchMidi.Length; i++) {
+                    writer.WriteValue((double)pitchMidi[i]);
+                }
+                writer.WriteEndArray();
+                writer.WritePropertyName("controls");
+                if (controls != null && controls.Count > 0) {
+                    controls.WriteTo(writer);
+                } else {
+                    writer.WriteStartObject();
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndObject();
+            }
+            return sb.ToString();
+        }
 
-            return new JObject {
-                ["phones"] = phonesArr,
-                ["pitch"] = pitchArr,
-                ["controls"] = controls ?? new JObject(),
-            }.ToString(Formatting.None);
+        private static bool HasDeviation(float[]? values, float baseline, float threshold) {
+            if (values == null || values.Length == 0) return false;
+            for (int i = 0; i < values.Length; i++) {
+                if (Math.Abs(values[i] - baseline) > threshold) return true;
+            }
+            return false;
         }
 
         private static JObject BuildControls(RenderPhrase phrase, SynthVSinger singer, int totalFrames) {
             var controls = new JObject();
             if (totalFrames <= 0) return controls;
 
+            bool hasBreath = HasDeviation(phrase.breathiness, 0f, 0.01f);
+            bool hasGender = HasDeviation(phrase.gender, 0f, 0.01f);
+            bool hasTension = HasDeviation(phrase.tension, 0f, 0.01f);
+            bool hasVoicing = HasDeviation(phrase.voicing, 100f, 0.01f);
+            bool hasToneShift = HasDeviation(phrase.toneShift, 0f, 0.01f);
+            bool hasCurves = phrase.curves != null && phrase.curves.Length > 0;
+            if (!hasBreath && !hasGender && !hasTension && !hasVoicing && !hasToneShift && !hasCurves) {
+                return controls;
+            }
+
+            const int tickInterval = 5;
+            int startTick = phrase.position - phrase.leading;
+            double frameStartMs = phrase.positionMs - phrase.leadingMs;
+            int[]? frameIndices = null;
+            int[] GetFrameIndices() {
+                if (frameIndices != null) return frameIndices;
+                frameIndices = new int[totalFrames];
+                for (int frame = 0; frame < totalFrames; frame++) {
+                    double frameMs = frameStartMs + frame * FrameSeconds * 1000.0;
+                    int tick = phrase.timeAxis.MsPosToTickPos(frameMs);
+                    frameIndices[frame] = (tick - startTick) / tickInterval;
+                }
+                return frameIndices;
+            }
+
             // OpenSVApi expects optional parameter curves matching totalFrames:
             //   breathiness [-1, 1], gender [-1, 1], tension [-1, 1], voicing [0, 1], toneShift [-400, 400],
             //   and optional vocalModes: { "<ModeName>": [0..1.5] }.
             // OpenUtau stores BREC/GENC/TENC in [-100, 100], VOIC in [0, 100], and vocal modes in [0, 150].
-            if (phrase.breathiness != null && phrase.breathiness.Length > 0 && phrase.breathiness.Any(v => Math.Abs(v) > 0.01f)) {
-                controls["breathiness"] = ResampleCurveToFrames(phrase, phrase.breathiness, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
+            if (hasBreath) {
+                controls["breathiness"] = ResampleCurveToFrames(GetFrameIndices(), phrase.breathiness!, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
             }
-            if (phrase.gender != null && phrase.gender.Length > 0 && phrase.gender.Any(v => Math.Abs(v) > 0.01f)) {
-                controls["gender"] = ResampleCurveToFrames(phrase, phrase.gender, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
+            if (hasGender) {
+                controls["gender"] = ResampleCurveToFrames(GetFrameIndices(), phrase.gender!, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
             }
-            if (phrase.tension != null && phrase.tension.Length > 0 && phrase.tension.Any(v => Math.Abs(v) > 0.01f)) {
-                controls["tension"] = ResampleCurveToFrames(phrase, phrase.tension, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
+            if (hasTension) {
+                controls["tension"] = ResampleCurveToFrames(GetFrameIndices(), phrase.tension!, totalFrames, v => Math.Clamp(v / 100f, -1f, 1f));
             }
-            if (phrase.voicing != null && phrase.voicing.Length > 0 && phrase.voicing.Any(v => Math.Abs(v - 100f) > 0.01f)) {
-                controls["voicing"] = ResampleCurveToFrames(phrase, phrase.voicing, totalFrames, v => Math.Clamp(v / 100f, 0f, 1f));
+            if (hasVoicing) {
+                controls["voicing"] = ResampleCurveToFrames(GetFrameIndices(), phrase.voicing!, totalFrames, v => Math.Clamp(v / 100f, 0f, 1f));
             }
-            if (phrase.toneShift != null && phrase.toneShift.Length > 0 && phrase.toneShift.Any(v => Math.Abs(v) > 0.01f)) {
-                controls["toneShift"] = ResampleCurveToFrames(phrase, phrase.toneShift, totalFrames, v => Math.Clamp(v, -400f, 400f));
+            if (hasToneShift) {
+                controls["toneShift"] = ResampleCurveToFrames(GetFrameIndices(), phrase.toneShift!, totalFrames, v => Math.Clamp(v, -400f, 400f));
             }
 
-            if (phrase.curves != null && phrase.curves.Length > 0) {
+            if (hasCurves) {
                 var modeMap = GetVocalModes(singer).ToDictionary(x => x.Abbr, x => x.Name, StringComparer.OrdinalIgnoreCase);
                 JObject? vocalModesObj = null;
-                foreach (var (abbr, values) in phrase.curves) {
+                foreach (var (abbr, values) in phrase.curves!) {
                     if (values == null || values.Length == 0 || !modeMap.TryGetValue(abbr, out string? modeName)) continue;
-                    if (!values.Any(v => v > 0.5f)) continue;
+                    bool active = false;
+                    for (int i = 0; i < values.Length; i++) {
+                        if (values[i] > 0.5f) { active = true; break; }
+                    }
+                    if (!active) continue;
                     vocalModesObj ??= new JObject();
-                    vocalModesObj[modeName] = ResampleCurveToFrames(phrase, values, totalFrames, v => Math.Clamp(v / 100f, 0f, 1.5f));
+                    vocalModesObj[modeName] = ResampleCurveToFrames(GetFrameIndices(), values, totalFrames, v => Math.Clamp(v / 100f, 0f, 1.5f));
                 }
                 if (vocalModesObj != null) {
                     controls["vocalModes"] = vocalModesObj;
@@ -466,15 +522,11 @@ namespace OpenUtau.Core.SynthV {
             return controls;
         }
 
-        private static JArray ResampleCurveToFrames(RenderPhrase phrase, float[] curve, int totalFrames, Func<float, float> clamp) {
-            const int tickInterval = 5;
-            int startTick = phrase.position - phrase.leading;
-            double frameStartMs = phrase.positionMs - phrase.leadingMs;
+        private static JArray ResampleCurveToFrames(int[] frameIndices, float[] curve, int totalFrames, Func<float, float> clamp) {
+            int lastIdx = curve.Length - 1;
             var arr = new JArray();
             for (int frame = 0; frame < totalFrames; frame++) {
-                double frameMs = frameStartMs + frame * FrameSeconds * 1000.0;
-                int tick = phrase.timeAxis.MsPosToTickPos(frameMs);
-                int idx = Math.Clamp((tick - startTick) / tickInterval, 0, curve.Length - 1);
+                int idx = Math.Clamp(frameIndices[frame], 0, lastIdx);
                 arr.Add((double)clamp(curve[idx]));
             }
             return arr;

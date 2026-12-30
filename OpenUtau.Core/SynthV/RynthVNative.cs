@@ -370,26 +370,39 @@ namespace OpenUtau.Core.SynthV {
 
             const int tickInterval = 5;
             int startTick = phrase.position - phrase.leading;
+            // 单次预计算每帧的曲线索引，避免在音高、气声、性别、张力和音色模式曲线中重复查询时间轴。
+            var frameIndices = new int[totalFrames];
+            for (int frame = 0; frame < totalFrames; frame++) {
+                double frameMs = frameStartMs + frame * SynthVRenderer.FrameSeconds * 1000.0;
+                int tick = phrase.timeAxis.MsPosToTickPos(frameMs);
+                frameIndices[frame] = (tick - startTick) / tickInterval;
+            }
 
             JArray SampleCurve(float[] curve, Func<float, float> map) {
                 var arr = new JArray();
+                int lastIdx = curve.Length - 1;
                 for (int frame = 0; frame < totalFrames; frame++) {
-                    double frameMs = frameStartMs + frame * SynthVRenderer.FrameSeconds * 1000.0;
-                    int tick = phrase.timeAxis.MsPosToTickPos(frameMs);
-                    int idx = Math.Clamp((tick - startTick) / tickInterval, 0, curve.Length - 1);
+                    int idx = Math.Clamp(frameIndices[frame], 0, lastIdx);
                     arr.Add((double)map(curve[idx]));
                 }
                 return arr;
+            }
+
+            static bool HasDeviation(float[]? values, float baseline, float threshold) {
+                if (values == null || values.Length == 0) return false;
+                for (int i = 0; i < values.Length; i++) {
+                    if (Math.Abs(values[i] - baseline) > threshold) return true;
+                }
+                return false;
             }
 
             if (phrase.pitches != null && phrase.pitches.Length > 0) {
                 if (phrase.pitchesBeforeDeviation != null && phrase.pitchesBeforeDeviation.Length == phrase.pitches.Length) {
                     var deltaArr = new JArray();
                     bool hasDelta = false;
+                    int lastIdx = phrase.pitches.Length - 1;
                     for (int frame = 0; frame < totalFrames; frame++) {
-                        double frameMs = frameStartMs + frame * SynthVRenderer.FrameSeconds * 1000.0;
-                        int tick = phrase.timeAxis.MsPosToTickPos(frameMs);
-                        int idx = Math.Clamp((tick - startTick) / tickInterval, 0, phrase.pitches.Length - 1);
+                        int idx = Math.Clamp(frameIndices[frame], 0, lastIdx);
                         float delta = phrase.pitches[idx] - phrase.pitchesBeforeDeviation[idx];
                         if (!float.IsFinite(delta)) delta = 0f;
                         delta = Math.Clamp(delta, -1200f, 1200f);
@@ -407,20 +420,20 @@ namespace OpenUtau.Core.SynthV {
                 }
             }
 
-            if (phrase.breathiness != null && phrase.breathiness.Length > 0 && phrase.breathiness.Any(v => Math.Abs(v) > 0.01f)) {
-                envelope["breathiness_5ms"] = SampleCurve(phrase.breathiness, v => Math.Clamp(v / 100f, -1f, 1f));
+            if (HasDeviation(phrase.breathiness, 0f, 0.01f)) {
+                envelope["breathiness_5ms"] = SampleCurve(phrase.breathiness!, v => Math.Clamp(v / 100f, -1f, 1f));
             }
-            if (phrase.gender != null && phrase.gender.Length > 0 && phrase.gender.Any(v => Math.Abs(v) > 0.01f)) {
-                envelope["gender_5ms"] = SampleCurve(phrase.gender, v => Math.Clamp(v / 100f, -1f, 1f));
+            if (HasDeviation(phrase.gender, 0f, 0.01f)) {
+                envelope["gender_5ms"] = SampleCurve(phrase.gender!, v => Math.Clamp(v / 100f, -1f, 1f));
             }
-            if (phrase.tension != null && phrase.tension.Length > 0 && phrase.tension.Any(v => Math.Abs(v) > 0.01f)) {
-                envelope["tension_5ms"] = SampleCurve(phrase.tension, v => Math.Clamp(v / 100f, -1f, 1f));
+            if (HasDeviation(phrase.tension, 0f, 0.01f)) {
+                envelope["tension_5ms"] = SampleCurve(phrase.tension!, v => Math.Clamp(v / 100f, -1f, 1f));
             }
-            if (phrase.voicing != null && phrase.voicing.Length > 0 && phrase.voicing.Any(v => Math.Abs(v - 100f) > 0.01f)) {
-                envelope["voicing_5ms"] = SampleCurve(phrase.voicing, v => Math.Clamp(v / 100f, 0f, 1f));
+            if (HasDeviation(phrase.voicing, 100f, 0.01f)) {
+                envelope["voicing_5ms"] = SampleCurve(phrase.voicing!, v => Math.Clamp(v / 100f, 0f, 1f));
             }
-            if (phrase.toneShift != null && phrase.toneShift.Length > 0 && phrase.toneShift.Any(v => Math.Abs(v) > 0.01f)) {
-                envelope["tone_shift_5ms"] = SampleCurve(phrase.toneShift, v => Math.Clamp(v, -400f, 400f));
+            if (HasDeviation(phrase.toneShift, 0f, 0.01f)) {
+                envelope["tone_shift_5ms"] = SampleCurve(phrase.toneShift!, v => Math.Clamp(v, -400f, 400f));
             }
 
             if (phrase.curves != null && phrase.curves.Length > 0) {
@@ -429,7 +442,11 @@ namespace OpenUtau.Core.SynthV {
                 JObject? modeCurves = null;
                 foreach (var (abbr, values) in phrase.curves) {
                     if (values == null || values.Length == 0 || !modeMap.TryGetValue(abbr, out string? modeName)) continue;
-                    if (!values.Any(v => v > 0.5f)) continue;
+                    bool active = false;
+                    for (int i = 0; i < values.Length; i++) {
+                        if (values[i] > 0.5f) { active = true; break; }
+                    }
+                    if (!active) continue;
                     modeCurves ??= new JObject();
                     // RynthVX vocal_modes.rs divides vocalMode_<name> automation by 100 internally; pass percent [0..150].
                     modeCurves[modeName] = SampleCurve(values, v => Math.Clamp(v, 0f, 150f));

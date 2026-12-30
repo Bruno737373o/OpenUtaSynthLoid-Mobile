@@ -314,8 +314,15 @@ namespace OpenUtau.Core.SynthV {
         }
 
         private static List<string> ConvertEnglish(string text) {
-            string lower = text.Trim().ToLowerInvariant().Replace('’', '\'')
+            string lower = text.Trim().ToLowerInvariant()
+                .Replace('’', '\'').Replace('‘', '\'').Replace('–', '-').Replace('—', '-')
                 .Trim('.', ',', '!', '?', ';', ':', '"', '“', '”');
+            if (lower.Contains('-') && lower.Length > 1) {
+                string[] parts = lower.Split('-', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 1) {
+                    return [.. parts.SelectMany(ConvertEnglish)];
+                }
+            }
             if (EnCommonWords.TryGetValue(lower, out var mapped)) {
                 return mapped.ToList();
             }
@@ -480,15 +487,44 @@ namespace OpenUtau.Core.SynthV {
 
         private static List<string> ConvertPortuguese(string text) {
             // 巴西葡语的鼻化、弱化和辅音规则；保留独立元音的发音。
-            string lower = text.Trim().Normalize(NormalizationForm.FormC).ToLowerInvariant().Trim('.', ',', '!', '?', ';', ':');
+            string lower = text.Trim().Normalize(NormalizationForm.FormC).ToLowerInvariant()
+                .Trim('.', ',', '!', '?', ';', ':', '"', '“', '”', '(', ')');
             if (string.IsNullOrEmpty(lower)) return new List<string> { "a" };
+            if (lower.Contains('-') && lower.Length > 1) {
+                string[] hyphenParts = lower.Split('-', StringSplitOptions.RemoveEmptyEntries);
+                if (hyphenParts.Length > 1) {
+                    return [.. hyphenParts.SelectMany(ConvertPortuguese)];
+                }
+            }
+            if (PtSpecialWords.TryGetValue(lower, out string[]? special)) {
+                return [.. special];
+            }
             const string vowels = "aáàâãeéêiíoóôõuúü";
-            bool reduceFinalVowel = lower.Count(vowels.Contains) > 1
-                || lower is "de" or "te" or "se" or "que" or "do" or "no" or "to";
+            bool hasStressMark = lower.Any(c => "áéíóúâêôãõ".Contains(c));
+            int vowelCount = lower.Count(vowels.Contains);
+            bool reduceFinalVowel = vowelCount > 1
+                || lower is "de" or "te" or "se" or "que" or "do" or "no" or "to" or "o" or "os" or "dos" or "nos" or "lhe" or "lhes";
 
             var phones = new List<string>();
             int i = 0;
             while (i < lower.Length) {
+                if (i + 2 < lower.Length) {
+                    string tri = lower.Substring(i, 3);
+                    if (tri == "õem") { phones.Add("on"); phones.Add("y"); i += 3; continue; }
+                    if (tri == "ões") { phones.Add("on"); phones.Add("y"); phones.Add("s"); i += 3; continue; }
+                    if (tri == "ães") { phones.Add("an"); phones.Add("y"); phones.Add("s"); i += 3; continue; }
+                    if (tri == "ãos") { phones.Add("an"); phones.Add("w"); phones.Add("s"); i += 3; continue; }
+                    if (i + 3 == lower.Length && tri is "ens" or "éns") {
+                        phones.Add("en"); phones.Add("y"); phones.Add("s"); i += 3; continue;
+                    }
+                    if (reduceFinalVowel && i + 3 == lower.Length && tri is "tes" or "des") {
+                        phones.Add(tri[0] == 't' ? "tS" : "dZ");
+                        phones.Add("i");
+                        phones.Add("s");
+                        i += 3;
+                        continue;
+                    }
+                }
                 if (i + 1 < lower.Length) {
                     string di = lower.Substring(i, 2);
                     if (di == "ão") { phones.Add("an"); phones.Add("w"); i += 2; continue; }
@@ -499,16 +535,37 @@ namespace OpenUtau.Core.SynthV {
                     if (di == "ch" || di == "sh") { phones.Add("S"); i += 2; continue; }
                     if (di == "rr") { phones.Add("x"); i += 2; continue; }
                     if (di == "ss") { phones.Add("s"); i += 2; continue; }
+                    if (di is "sc" or "sç" or "xc" && i + 2 < lower.Length && lower[i + 2] is 'e' or 'i' or 'é' or 'ê' or 'í') {
+                        phones.Add("s"); i += 2; continue;
+                    }
                     if (di == "qu") {
                         phones.Add("k");
-                        if (i + 2 < lower.Length && lower[i + 2] is 'a' or 'o' or 'á' or 'ó') phones.Add("w");
+                        bool pronounceW = (i + 2 < lower.Length && lower[i + 2] is 'a' or 'o' or 'á' or 'ó' or 'ã')
+                            || PtPronouncedQuWords.Contains(lower);
+                        if (pronounceW) phones.Add("w");
                         i += 2; continue;
                     }
-                    if (di == "gu" && i + 2 < lower.Length && lower[i + 2] is 'e' or 'i' or 'é' or 'ê' or 'í') { phones.Add("g"); i += 2; continue; }
+                    if (di == "gu") {
+                        phones.Add("g");
+                        if (i + 2 < lower.Length && lower[i + 2] is 'a' or 'o' or 'á' or 'ó' or 'ã') {
+                            phones.Add("w");
+                        } else if (i + 2 < lower.Length && lower[i + 2] is 'e' or 'i' or 'é' or 'ê' or 'í') {
+                            // gu + e/i -> /g/ (silencia o u)
+                        } else {
+                            phones.Add("u");
+                        }
+                        i += 2; continue;
+                    }
                     if (di is "ti" or "tí") { phones.Add("tS"); phones.Add("i"); i += 2; continue; }
                     if (di is "di" or "dí") { phones.Add("dZ"); phones.Add("i"); i += 2; continue; }
                     if (reduceFinalVowel && i + 2 == lower.Length && di is "te" or "de") {
                         phones.Add(di == "te" ? "tS" : "dZ"); phones.Add("i"); i += 2; continue;
+                    }
+                    if (reduceFinalVowel && i + 2 == lower.Length && di == "es") {
+                        phones.Add("i"); phones.Add("s"); i += 2; continue;
+                    }
+                    if (reduceFinalVowel && i + 2 == lower.Length && di == "os") {
+                        phones.Add("u"); phones.Add("s"); i += 2; continue;
                     }
                     if (vowels.Contains(lower[i]) && lower[i + 1] is 'm' or 'n'
                         && (i + 2 == lower.Length || !vowels.Contains(lower[i + 2]))
@@ -521,7 +578,10 @@ namespace OpenUtau.Core.SynthV {
                             _ => "un",
                         };
                         phones.Add(nasal);
-                        if (i + 2 == lower.Length && lower[i + 1] == 'm' && nasal == "en") phones.Add("y");
+                        if (i + 2 == lower.Length && lower[i + 1] == 'm') {
+                            if (nasal == "en") phones.Add("y");
+                            else if (nasal == "an" && lower.Length > 3 && !hasStressMark) phones.Add("w");
+                        }
                         i += 2; continue;
                     }
                 }
@@ -539,20 +599,25 @@ namespace OpenUtau.Core.SynthV {
                     case 'õ': phones.Add("on"); break;
                     case 'u': case 'ú': case 'ü': phones.Add("u"); break;
                     case 'p': case 'b': case 't': case 'd': case 'k':
-                    case 'f': case 'v': case 'm': case 'n': case 'w': case 'z':
+                    case 'f': case 'v': case 'm': case 'n': case 'w':
                         phones.Add(c.ToString());
+                        break;
+                    case 'z':
+                        phones.Add(i == lower.Length ? "s" : "z");
                         break;
                     case 'l':
                         // Brazilian Portuguese vocalizes syllable-final 'l' to /w/ (e.g. "brasil" -> b r a z i w).
-                        bool beforeVowel = i < lower.Length && "aáàâãeéêiíoóôõuú".Contains(lower[i]);
+                        bool beforeVowel = i < lower.Length && vowels.Contains(lower[i]);
                         phones.Add(beforeVowel ? "l" : "w");
                         break;
-                    case 'r':
-                        phones.Add(i == 1 ? "x" : "r");
+                    case 'r': {
+                        bool strongR = i == 1 || (i >= 2 && lower[i - 2] is 'n' or 'l' or 's');
+                        phones.Add(strongR ? "x" : "r");
                         break;
+                    }
                     case 's': {
-                        bool prevV = i >= 2 && "aáàâãeéêiíoóôõuú".Contains(lower[i - 2]);
-                        bool nextV = i < lower.Length && "aáàâãeéêiíoóôõuú".Contains(lower[i]);
+                        bool prevV = i >= 2 && vowels.Contains(lower[i - 2]);
+                        bool nextV = i < lower.Length && vowels.Contains(lower[i]);
                         phones.Add(prevV && nextV ? "z" : "s");
                         break;
                     }
@@ -568,9 +633,22 @@ namespace OpenUtau.Core.SynthV {
                     case 'j':
                         phones.Add("Z");
                         break;
-                    case 'x':
-                        phones.Add("S");
+                    case 'x': {
+                        if (PtXAsKsWords.Contains(lower)) {
+                            phones.Add("k"); phones.Add("s");
+                        } else if (PtXAsSWords.Contains(lower)) {
+                            phones.Add("s");
+                        } else if (i == 2 && lower[0] == 'e' && i < lower.Length && vowels.Contains(lower[i])) {
+                            phones.Add("z");
+                        } else if (i < lower.Length && lower[i] is 'p' or 't' or 'c' or 'q' or 'f' or 's') {
+                            phones.Add("s");
+                        } else if (i == 2 && lower[0] == 'e') {
+                            phones.Add("s");
+                        } else {
+                            phones.Add("S");
+                        }
                         break;
+                    }
                     case 'q':
                         phones.Add("k");
                         break;
@@ -583,6 +661,29 @@ namespace OpenUtau.Core.SynthV {
             }
             return phones.Count > 0 ? phones : new List<string> { "a" };
         }
+
+        private static readonly Dictionary<string, string[]> PtSpecialWords = new(StringComparer.OrdinalIgnoreCase) {
+            ["muito"] = ["m", "un", "y", "t", "u"],
+            ["muitos"] = ["m", "un", "y", "t", "u", "s"],
+            ["muita"] = ["m", "un", "y", "t", "a"],
+            ["muitas"] = ["m", "un", "y", "t", "a", "s"],
+        };
+
+        private static readonly HashSet<string> PtXAsKsWords = new(StringComparer.OrdinalIgnoreCase) {
+            "táxi", "taxi", "táxis", "fixo", "fixa", "fixos", "fixas", "complexo", "complexa",
+            "sexo", "nexo", "fluxo", "maxilar", "axila", "oxigênio", "oxigenio", "tóxico", "toxico",
+            "tóxica", "toxica", "reflexo", "anexo", "boxe", "clímax", "climax", "tórax", "torax",
+        };
+
+        private static readonly HashSet<string> PtXAsSWords = new(StringComparer.OrdinalIgnoreCase) {
+            "próximo", "proximo", "próxima", "proxima", "máximo", "maximo", "máxima", "maxima",
+            "auxílio", "auxilio", "auxiliar", "trouxe", "trouxeram", "trouxemos", "sintaxe",
+        };
+
+        private static readonly HashSet<string> PtPronouncedQuWords = new(StringComparer.OrdinalIgnoreCase) {
+            "frequente", "frequentes", "frequência", "frequencia", "consequência", "consequencia",
+            "tranquilo", "tranquila", "tranquilos", "cinquenta", "eloquente", "sequência", "sequencia",
+        };
 
         private static readonly HashSet<string> PortuguesePhones = new(StringComparer.Ordinal) {
             "a", "e", "i", "o", "u", "E", "O", "an", "en", "in", "on", "un",

@@ -90,11 +90,7 @@ namespace OpenUtauMobile.Services.SingerPlugins
                 SingerPluginSnapshot registry = SingerPluginService.Registry.Snapshot;
                 ImmutableArray<SingerRoot> roots = SingerPluginRuntime.Roots();
                 List<USinger> found = scanBuiltins
-                    ? await Task.Run(() => ClassicSingerLoader.FindAllSingers()
-                        .Concat(VogenSingerLoader.FindAllSingers())
-                        .Concat(SynthVSingerLoader.FindAllSingers())
-                        .Concat(VocaloidSingerLoader.FindAllSingers())
-                        .ToList(), cancellationToken)
+                    ? await ScanBuiltinSingersParallelAsync(cancellationToken)
                     : await Dispatcher.UIThread.InvokeAsync(() => SingerManager.Inst.Singers.Values
                         .Where(singer => !providerInstances.TryGetValue(singer, out _)).ToList());
                 if (scanBuiltins) owned.AddRange(found);
@@ -164,6 +160,19 @@ namespace OpenUtauMobile.Services.SingerPlugins
                 }
                 gate.Release();
             }
+        }
+
+        /// <summary>并行扫描四类内置声库加载器，并保持确定的结果合并顺序以缩短启动耗时。</summary>
+        private static async Task<List<USinger>> ScanBuiltinSingersParallelAsync(CancellationToken cancellationToken)
+        {
+            Task<List<USinger>> classicTask = Task.Run(() => ClassicSingerLoader.FindAllSingers().Cast<USinger>().ToList(), cancellationToken);
+            Task<List<USinger>> vogenTask = Task.Run(() => VogenSingerLoader.FindAllSingers().Cast<USinger>().ToList(), cancellationToken);
+            Task<List<USinger>> synthvTask = Task.Run(() => SynthVSingerLoader.FindAllSingers().Cast<USinger>().ToList(), cancellationToken);
+            Task<List<USinger>> vocaloidTask = Task.Run(() => VocaloidSingerLoader.FindAllSingers().Cast<USinger>().ToList(), cancellationToken);
+            List<USinger>[] groups = await Task.WhenAll(classicTask, vogenTask, synthvTask, vocaloidTask);
+            var merged = new List<USinger>(groups.Sum(g => g.Count));
+            foreach (List<USinger> group in groups) merged.AddRange(group);
+            return merged;
         }
 
         private static bool RendererReady(USinger singer)

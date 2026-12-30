@@ -1,4 +1,33 @@
-# OpenUtaSynthLoid Unified Mobile 2.0.23
+# OpenUtaSynthLoid Unified Mobile 2.0.28
+
+## Síntese nativa VOCALOID6 (OpenV6), VOCALOID7 (OpenV7 / Freeloid MIT), pronúncia EN/PT-BR/JA e otimizações (2.0.28)
+
+### 1. VOCALOID6 comercial nativo (`libvocaloid6.so` — OpenV6 + `V6Speakers.json`)
+- O motor `libvocaloid6.so` agora detecta e abre diretamente bancos comerciais VOCALOID6 com modelos reais `VTBR` (`ver == 6`, >= 144 bytes) + `.vpit` + `.vtmg` (sem exigir `v6.yaml`), mantendo a rejeição estrita (`RequiresVocaloidRuntime = true`) para contêineres vazios, corrompidos ou incompatíveis.
+- Adicionada a tabela completa `V6Speakers.json`, seleção de múltiplos modelos/estilos via expressão `vm01`/`vm02` (`score["speaker"]`), fallback de condição de timing para modelos `.vtmg` por voz (`timing_model->conditions() < 8`), mapeamento cross-lingual PT/ES/KO e suporte a `cl`/`br`/`Asp`/`4`/`?`/`@l`.
+- **Validado com `MikuV6.zip` real**: `HATSUNE_MIKU_V6_ORIGINAL` e `HATSUNE_MIKU_V6_SOFT` abrem como `mode="openv6_native"` e sintetizam nativamente em **japonês, inglês e português brasileiro** com 0 amostras NaN/Inf e periodicidade de pitch **0,987–0,997** em 44,1 kHz.
+
+### 2. VOCALOID7 nativo em Rust puro sem dependências (`libvocaloid7.so` — OpenV7 / Freeloid MIT)
+- Integrada biblioteca estática Rust MIT (`native/vocaloid/openv7_rs`, baseada no projeto [Freeloid](https://www.freeloid.com/) / `irratium/freeloid`, licença em `assets/licenses/Freeloid.MIT.txt`) compilada sem dependências externas (`std::thread::scope` no lugar de `rayon`) e vinculada estaticamente em `libvocaloid7.so` para `arm64-v8a` e `x86_64` (alinhamento ELF `0x4000` / 16 KB).
+- Suporta bancos VOCALOID7 com `.vmanifest` + `.vtb2` (`VTBR` `ver == 16`) + `.vpit` (`VPIT` `ver == 16`) + `.vtmg` (local ou compartilhado `Singers/models/vocaloid7/VOCALOID7.vtmg`) e pacotes Freeloid (`.tar.xz`/`.txz`/`.7z`/`voicebank.json`).
+- **Investigação dos instaladores (`V4-Editor.rar` e `VOCALOID7_Editor_Installer_x64.exe`)**:
+  - `V4-Editor.rar`: contém instalador Inno Setup (`vocaloid4_4.3.0_setup.exe`) e DLLs Windows ReWire/VST, sem bancos de voz.
+  - `VOCALOID7_Editor_Installer_x64.exe`: empacotador Flexera `ISSetupStream` v4 no overlay PE `0x135400` (11 streams ofuscados com seed `[0x13, 0x35, 0x86, 0x07]`, reset a cada 1024 bytes + zlib) contendo `VOCALOID7 Editor.msi` → `Data1.cab` com binários Windows x64, `VOCALOID7.vtmg` (`ver == 3`, 148,9 KB) e o banco VOCALOID7 AI **`asa`** (`BXHPECHANDRW3XEL.vmanifest`, `asa.vtb2` `ver == 16`, `asa.vpit` `ver == 16`, estilos `Normal`, `Power` e `Soft`).
+  - **Validado com o banco real `asa` V7** (extraído apenas em diretório temporário durante os testes, sem modificar `Downloads`): `Normal`, `Power` e `Soft` abrem em `mode="openv7_native"` e sintetizam JA, EN e PT-BR com 0 NaN/Inf (periodicidade até **0,997** em `Soft`). Sem `VOCALOID7.vtmg`, o banco continua reportando `RequiresVocaloidRuntime = true` sem síntese artificial.
+
+### 3. Correções de pronúncia (Inglês em Vocaloids, Português Brasileiro e Japonês)
+- **Inglês (Vocaloid 4/6/7)**: `VocaloidPhonemizer` agora carrega o CMUdict preservando os dígitos de tonicidade (`0`/`1`/`2`) de `g2p_arpabet`, distinguindo schwa átono (`AH0 → @`, ex.: *about*, *banana*, *support*, *the*) de vogal tônica (`AH1/2 → V`, ex.: *love*, *cup*); expandiu coalescência rótica (`Q@`, `O@`, `e@`, `I@`, `U@`, `@r`), contrações (`don't`, `won't`, `I'm`, `you're`, `they're`, `*’s` com sonoridade) e palavras hifenizadas (`star-light`). No `libvocaloid4.so` (`DaisyDatabase`), fonemas ingleses são expandidos para o inventário PHDC japonês (`mikuv4p.zip`) com tempos de ditongo (72%/28% + `ART`) e durações por classe consonantal.
+- **Português Brasileiro (SynthV)**: `SynthVPhonemizer` corrigiu `x` sensível ao contexto (*exame* → `z`, *táxi* → `k s`, *próximo*/*texto* → `s`, *xícara* → `S`), dígrafos `sc`/`sç`/`xc` antes de `e`/`i` (*nascer*, *exceção* → `s` único), `gu`/`qu` (*água* → `g w a`, *guerra* → `g e`, *tranquilo* → `k w`), `z` final → `s` (*luz*, *feliz*), terminações nasais (`-am` átono → `an w` em *cantam*, `-em`/`-ens`/`-ém`/`-éns` → `en y (s)`, `-õem` → `on y`, *muito* → `m un y t u`), `r` forte pós-consonantal (*honra* → `x`), redução e palatalização de plurais (`-tes`/`-des`/`-es`/`-os`: *noites* → `n o i tS i s`, *cidades* → `s i d a dZ i s`, *flores* → `f l o r i s`, *olhos* → `o lh u s`) e redução por palavra em letras multipalavra (*de amor* → `dZ i a m o r`).
+- **Japonês**: geminação romaji (`kk`/`tt`/`pp`/`ss`/`tch` → `cl`), empréstimos katakana (`ティ`/`ディ`/`ファ`/`シェ`/`ジェ`/`チェ`/`ツァ`/`ウィ`/`ヴァ`) e assimilação contextual de `ん` (`m` antes de `p/b/m`, `N` antes de `k/g`, `n` antes de `t/d/n`).
+
+### 4. Otimizações de desempenho, memória e CPU
+- **Vocaloid 4 (`DaisyDatabase`)**: descritor POSIX `pread` persistente (elimina `open`/`close` por unidade), cache PCM FIFO de 256 entradas protegido por mutex, mediana de 3 frames em `FRM2` e buffers `thread_local` no mixer TD-PSOLA.
+- **Serialização de partitura e curvas**: `VocaloidRenderer.BuildScoreJson` e `SynthVRenderer.BuildRenderRequest` migrados para `JsonTextWriter` em streaming com pré-cálculo único de `int[] frameIndices` (eliminando consultas repetidas a `MsPosToTickPos` e alocações `JValue` por frame em `RynthVNative.BuildEnvelope` e `SynthVRenderer.BuildControls`).
+- **Descoberta de cantores**: `SingerDiscoveryService` executa os 4 carregadores nativos (`Classic`, `Vogen`, `SynthV`, `Vocaloid`) em paralelo via `Task.WhenAll`, preservando ordem determinística; `VocaloidBankReader.ReadVocaloid7Metadata` reutiliza `ScanIndex`.
+
+### 5. Validação completa (v2.0.28)
+- **87/87 testes automatizados aprovados** (`OpenUtau.Unified.Tests` + 4/4 CTest nativos), cobrindo individualmente todos os bancos em `Downloads`: `MikuV6.zip` (`ORIGINAL` + `SOFT`), `mikuv4p.zip` (JA/EN/PT), `asa` V7 (`Normal`/`Power`/`Soft`), `Camila` e `Thiago` (PT-BR), `Kasane Teto AI 2`, `GUMI AI 2`, `Yi Xi 2`, `Kasane Teto (Lite)` e todos os **94 bancos Flat 1.4**.
+- **APK exclusivo ARM64 (`arm64-v8a`) para Android 17 (API 37) com páginas de 16 KB**: `Version=2.0.28`, `BuildNumber=20028`, todas as bibliotecas nativas (`libvocaloid4.so`, `libvocaloid6.so`, `libvocaloid7.so`, `librynthvx.so`, `libopensv_native.so`, `libonnxruntime.so`, `libworldline.so`, etc.) alinhadas em `0x4000`, `zipalign -c -P 16 4` e `apksigner` verificados.
 
 ## OpenV6 experimental para bancos personalizados TrainV6 (2.0.23)
 
@@ -145,7 +174,7 @@ Para preservar a identidade vocal original de cada banco, o aplicativo **nunca**
 
 ```bash
 dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --verbosity minimal
-dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -r android-arm64 -p:BuildUniversalApk=false -p:AndroidCreatePackagePerAbi=false -p:Version=2.0.27 -p:BuildNumber=20027
+dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -r android-arm64 -p:BuildUniversalApk=false -p:AndroidCreatePackagePerAbi=false -p:Version=2.0.28 -p:BuildNumber=20028
 ```
 
 O APK `2.0.21` foi validado com 70/70 testes automatizados aprovados (incluindo verificação nativa real dos 94 bancos Flat 1.4 + `vocoder.zip`, `Kasane Teto (Lite)` SV1 AI Lite, `Kasane Teto AI 2` / `GUMI AI 2` / `Yi Xi 2` + `modelos de duração.zip` e `mikuv4p.zip`), `zipalign -c -P 16 4`, assinatura v2/v3 e bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB).

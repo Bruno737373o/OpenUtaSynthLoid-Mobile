@@ -9,13 +9,19 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include "phoneme_tokens.h"
 
 #ifndef VOCALOID_FAMILY
@@ -24,9 +30,15 @@
 
 #if VOCALOID_FAMILY == 6
 #include "openv6/local_voice.hpp"
+#include "openv6/model_file.hpp"
+#include "openv6/speakers.hpp"
 #include "openv6/voice_package.hpp"
 #include "openv6/util.hpp"
 #include "openv6/phonemizer.hpp"
+#endif
+
+#if VOCALOID_FAMILY == 7 && defined(HAVE_OPENV7_RS)
+#include "openv7_rs/openv7_c_api.h"
 #endif
 
 #if defined(_WIN32)
@@ -79,13 +91,27 @@ struct DaisyUnit {
 struct DaisyDatabase {
     fs::path ddb_path;
     uint64_t ddb_size = 0;
+#ifndef _WIN32
+    int ddb_fd = -1;
+#endif
     bool has_vqm = false;
     std::vector<std::string> phonemes;
     std::unordered_map<std::string, uint32_t> exact_phone_to_id;
     std::unordered_map<std::string, uint32_t> lower_phone_to_id;
     std::unordered_map<uint32_t, std::vector<DaisyUnit>> stationary;
     std::unordered_map<uint64_t, std::vector<DaisyUnit>> articulations;
+    mutable std::mutex cache_mutex;
     mutable std::unordered_map<uint64_t, std::shared_ptr<const WavSample>> pcm_cache;
+    mutable std::deque<uint64_t> pcm_cache_order;
+
+    ~DaisyDatabase() {
+#ifndef _WIN32
+        if (ddb_fd >= 0) {
+            ::close(ddb_fd);
+            ddb_fd = -1;
+        }
+#endif
+    }
 
     static uint64_t pair_key(uint32_t a, uint32_t b) {
         return (static_cast<uint64_t>(a) << 32) | static_cast<uint64_t>(b);
@@ -130,9 +156,32 @@ struct DaisyDatabase {
         size_t epr = find_tag(b, start, end, "EpR", 3);
         if (epr == std::string::npos || epr + 12 > end) return false;
         uint32_t frame_count = read_u32(b, epr + 7);
-        uint64_t first_frm_off = 0;
+        double median_hz = 261.63;
         if (frame_count > 0 && epr + 11 + 8 <= end) {
-            first_frm_off = read_u64(b, epr + 11);
+            std::vector<double> hz_samples;
+            const std::array<uint32_t, 3> idxs = {
+                frame_count / 3,
+                frame_count / 2,
+                (frame_count * 2) / 3
+            };
+            for (uint32_t fi : idxs) {
+                if (fi >= frame_count) continue;
+                size_t foff_pos = epr + 11 + static_cast<size_t>(fi) * 8;
+                if (foff_pos + 8 <= end) {
+                    uint64_t frm_off = read_u64(b, foff_pos);
+                    if (frm_off > 0) {
+                        double hz = read_frm2_hz(ddb, ddb_sz, frm_off);
+                        if (hz >= 55.0 && hz <= 1400.0) hz_samples.push_back(hz);
+                    }
+                }
+            }
+            if (!hz_samples.empty()) {
+                std::sort(hz_samples.begin(), hz_samples.end());
+                median_hz = hz_samples[hz_samples.size() / 2];
+            } else {
+                uint64_t first_frm_off = read_u64(b, epr + 11);
+                if (first_frm_off > 0) median_hz = read_frm2_hz(ddb, ddb_sz, first_frm_off);
+            }
         }
 
         auto try_desc = [&](size_t p) -> bool {
@@ -146,7 +195,7 @@ struct DaisyDatabase {
             out.sample_rate = sr;
             out.sample_count = n;
             out.pcm_offset = off;
-            out.base_hz = first_frm_off > 0 ? read_frm2_hz(ddb, ddb_sz, first_frm_off) : 261.63;
+            out.base_hz = median_hz;
             return true;
         };
 
@@ -205,6 +254,12 @@ struct DaisyDatabase {
 
         ddb_path = ddb_p;
         ddb_size = ddb_sz;
+#ifndef _WIN32
+        if (ddb_fd >= 0) {
+            ::close(ddb_fd);
+        }
+        ddb_fd = ::open(ddb_p.c_str(), O_RDONLY);
+#endif
         has_vqm = (find_tag(b, phdc + 16, b.size(), "VQM ", 4) != std::string::npos);
 
         // Parse STA -> STAu -> STAp stationary units.
@@ -282,6 +337,7 @@ struct DaisyDatabase {
             {"i:", "i"}, {"u:", "u"}, {"o:", "O"},
             {"u", "M"}, {"uw", "M"}, {"r", "4"}, {"l", "4"}, {"sh", "S"}, {"ch", "tS"},
             {"ny", "J"}, {"hy", "C"}, {"f", "p\\"}, {"ph", "p"}, {"kh", "k"}, {"th", "t"},
+            {"bh", "b"}, {"dh", "d"}, {"gh", "g"}, {"v", "b"}, {"l0", "4"},
             {"sil", "Sil"}, {"pau", "Sil"}, {"sp", "Sil"}, {"br", "Asp"}, {"ap", "Asp"},
             {"nn", "N\\"}, {"ng", "N"}, {"aa", "a"}, {"iy", "i"}, {"eh", "e"}, {"ao", "o"},
             {"ow", "o"}, {"jh", "dZ"}, {"y", "j"}, {"hh", "h"}, {"cl", "Sil"},
@@ -290,10 +346,97 @@ struct DaisyDatabase {
             if (auto eit = exact_phone_to_id.find(ait->second); eit != exact_phone_to_id.end()) {
                 return static_cast<int>(eit->second);
             }
+            if (ait->second == "u") {
+                if (auto mit = exact_phone_to_id.find("M"); mit != exact_phone_to_id.end()) {
+                    return static_cast<int>(mit->second);
+                }
+            }
+            if (ait->second == "O") {
+                if (auto oit = exact_phone_to_id.find("o"); oit != exact_phone_to_id.end()) {
+                    return static_cast<int>(oit->second);
+                }
+            }
         }
         auto lit = lower_phone_to_id.find(low);
         if (lit != lower_phone_to_id.end()) return static_cast<int>(lit->second);
         return -1;
+    }
+
+    // Expands English/multilingual X-SAMPA tokens into one or more Daisy PHDC IDs.
+    // Preserves native English PHDC tokens verbatim when the voicebank contains them,
+    // and cleanly expands diphthongs/vowels/consonants for Japanese-PHDC banks (e.g. Miku V4P).
+    std::vector<int> expand_phone_ids(const std::string& raw, const std::string& next_raw) const {
+        std::string s = trim(raw);
+        s = trim(std::string(vocaloid_phones::strip_language_prefix(s)));
+        if (s.empty()) return {};
+        if (auto exact = exact_phone_to_id.find(s); exact != exact_phone_to_id.end()) {
+            return {static_cast<int>(exact->second)};
+        }
+
+        auto push_first = [&](std::vector<int>& dst, std::initializer_list<const char*> candidates) {
+            for (const char* c : candidates) {
+                if (auto it = exact_phone_to_id.find(c); it != exact_phone_to_id.end()) {
+                    dst.push_back(static_cast<int>(it->second));
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        std::string next_s = trim(std::string(vocaloid_phones::strip_language_prefix(trim(next_raw))));
+        bool before_i = (next_s == "i" || next_s == "I" || next_s == "i:" || next_s == "I@" || next_s == "iy" || next_s == "ih");
+
+        std::vector<int> out;
+        // English diphthongs and rhotic vowels when missing from PHDC
+        if (s == "eI") { push_first(out, {"e"}); push_first(out, {"i"}); return out; }
+        if (s == "aI") { push_first(out, {"a"}); push_first(out, {"i"}); return out; }
+        if (s == "OI") { push_first(out, {"o"}); push_first(out, {"i"}); return out; }
+        if (s == "@U") { push_first(out, {"o"}); push_first(out, {"M", "u"}); return out; }
+        if (s == "aU") { push_first(out, {"a"}); push_first(out, {"M", "u"}); return out; }
+        if (s == "I@") { push_first(out, {"i"}); push_first(out, {"a"}); return out; }
+        if (s == "e@") { push_first(out, {"e"}); push_first(out, {"a"}); return out; }
+        if (s == "U@") { push_first(out, {"M", "u"}); push_first(out, {"a"}); return out; }
+        if (s == "O@") { push_first(out, {"o"}); push_first(out, {"a"}); return out; }
+        if (s == "Q@") { push_first(out, {"a"}); return out; }
+        if (s == "@l") { push_first(out, {"a", "o"}); push_first(out, {"4", "l"}); return out; }
+
+        // English monophthongs & cross-lingual vowels
+        if (s == "{" || s == "Q" || s == "V" || s == "@" || s == "@r" || s == "6") {
+            push_first(out, {"a"});
+            return out;
+        }
+        if (s == "I" || s == "i:") { push_first(out, {"i"}); return out; }
+        if (s == "O:" || s == "O") { push_first(out, {"o"}); return out; }
+        if (s == "U" || s == "u:" || s == "u") { push_first(out, {"u", "M"}); return out; }
+        if (s == "E" || s == "e_o") { push_first(out, {"e"}); return out; }
+        if (s == "an") { push_first(out, {"a"}); push_first(out, {"N\\"}); return out; }
+        if (s == "en") { push_first(out, {"e"}); push_first(out, {"N\\"}); return out; }
+        if (s == "in") { push_first(out, {"i"}); push_first(out, {"N\\"}); return out; }
+        if (s == "on") { push_first(out, {"o"}); push_first(out, {"N\\"}); return out; }
+        if (s == "un") { push_first(out, {"M", "u"}); push_first(out, {"N\\"}); return out; }
+
+        // Consonants with palatalization before /i/ on Japanese Daisy banks
+        if (s == "v") { push_first(out, before_i ? std::initializer_list<const char*>{"b'", "b"} : std::initializer_list<const char*>{"b"}); return out; }
+        if (s == "f") { push_first(out, before_i ? std::initializer_list<const char*>{"p\\'", "p\\"} : std::initializer_list<const char*>{"p\\"}); return out; }
+        if (s == "T") { push_first(out, before_i ? std::initializer_list<const char*>{"S", "s"} : std::initializer_list<const char*>{"s"}); return out; }
+        if (s == "D") { push_first(out, before_i ? std::initializer_list<const char*>{"d'", "d"} : std::initializer_list<const char*>{"d"}); return out; }
+        if (s == "r" || s == "l" || s == "l0") {
+            push_first(out, before_i ? std::initializer_list<const char*>{"4'", "4"} : std::initializer_list<const char*>{"4"});
+            return out;
+        }
+        if (s == "ph") { push_first(out, before_i ? std::initializer_list<const char*>{"p'", "p"} : std::initializer_list<const char*>{"p"}); return out; }
+        if (s == "th") { push_first(out, before_i ? std::initializer_list<const char*>{"t'", "t"} : std::initializer_list<const char*>{"t"}); return out; }
+        if (s == "kh") { push_first(out, before_i ? std::initializer_list<const char*>{"k'", "k"} : std::initializer_list<const char*>{"k"}); return out; }
+        if (s == "bh") { push_first(out, before_i ? std::initializer_list<const char*>{"b'", "b"} : std::initializer_list<const char*>{"b"}); return out; }
+        if (s == "dh") { push_first(out, before_i ? std::initializer_list<const char*>{"d'", "d"} : std::initializer_list<const char*>{"d"}); return out; }
+        if (s == "gh") { push_first(out, before_i ? std::initializer_list<const char*>{"g'", "g"} : std::initializer_list<const char*>{"g"}); return out; }
+        if (s == "nh") { push_first(out, {"J", "n"}); return out; }
+        if (s == "lh") { push_first(out, {"4'", "4"}); return out; }
+        if (s == "x") { push_first(out, {"h"}); return out; }
+
+        int single = resolve_phone_id(s);
+        if (single >= 0) out.push_back(single);
+        return out;
     }
 
     const DaisyUnit* pick_closest(const std::vector<DaisyUnit>& units, double target_hz) const {
@@ -311,18 +454,37 @@ struct DaisyDatabase {
     }
 
     std::shared_ptr<const WavSample> load_unit_pcm(const DaisyUnit& unit) const {
-        if (auto it = pcm_cache.find(unit.pcm_offset); it != pcm_cache.end()) {
-            return it->second;
+        {
+            std::lock_guard<std::mutex> lock(cache_mutex);
+            if (auto it = pcm_cache.find(unit.pcm_offset); it != pcm_cache.end()) {
+                return it->second;
+            }
         }
         if (unit.sample_count == 0 || unit.pcm_offset + static_cast<uint64_t>(unit.sample_count) * 2ULL > ddb_size) {
             return {};
         }
-        std::ifstream f(ddb_path, std::ios::binary);
-        if (!f) return {};
-        f.seekg(static_cast<std::streamoff>(unit.pcm_offset), std::ios::beg);
         std::vector<int16_t> raw(unit.sample_count);
-        if (!f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size() * sizeof(int16_t)))) {
-            return {};
+        const size_t nbytes = raw.size() * sizeof(int16_t);
+        bool ok = false;
+#ifndef _WIN32
+        if (ddb_fd >= 0) {
+            size_t done = 0;
+            while (done < nbytes) {
+                ssize_t got = ::pread(ddb_fd, reinterpret_cast<uint8_t*>(raw.data()) + done,
+                                      nbytes - done, static_cast<off_t>(unit.pcm_offset + done));
+                if (got <= 0) break;
+                done += static_cast<size_t>(got);
+            }
+            ok = (done == nbytes);
+        }
+#endif
+        if (!ok) {
+            std::ifstream f(ddb_path, std::ios::binary);
+            if (!f) return {};
+            f.seekg(static_cast<std::streamoff>(unit.pcm_offset), std::ios::beg);
+            if (!f.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(nbytes))) {
+                return {};
+            }
         }
         auto sample = std::make_shared<WavSample>();
         sample->sample_rate = static_cast<int>(unit.sample_rate);
@@ -331,13 +493,32 @@ struct DaisyDatabase {
         for (size_t i = 0; i < unit.sample_count; ++i) {
             sample->pcm[i] = static_cast<float>(raw[i]) / 32768.0f;
         }
-        if (pcm_cache.size() >= 192) {
-            pcm_cache.clear();
+        {
+            std::lock_guard<std::mutex> lock(cache_mutex);
+            if (pcm_cache.size() >= 256 && !pcm_cache_order.empty()) {
+                uint64_t oldest = pcm_cache_order.front();
+                pcm_cache_order.pop_front();
+                pcm_cache.erase(oldest);
+            }
+            auto [it, inserted] = pcm_cache.emplace(unit.pcm_offset, sample);
+            if (inserted) pcm_cache_order.push_back(unit.pcm_offset);
         }
-        pcm_cache.emplace(unit.pcm_offset, sample);
         return sample;
     }
 };
+
+#if VOCALOID_FAMILY == 6
+struct OpenV6ModelSpec {
+    std::string name;
+    fs::path dir;
+    std::string timbre_model;
+    std::string pitch_model;
+    std::string shared_timing;
+    std::string shared_pitch;
+    int np_idx = 0;
+    int language_id = 0;
+};
+#endif
 
 struct VoiceHandle {
     std::string bank_dir;
@@ -353,6 +534,17 @@ struct VoiceHandle {
 #if VOCALOID_FAMILY == 6
     std::unique_ptr<openv6::V6LocalVoice> trainv6;
     int trainv6_language = 0;
+    std::vector<OpenV6ModelSpec> openv6_specs;
+    std::unordered_map<std::string, std::unique_ptr<openv6::V6LocalVoice>> openv6_voices;
+#endif
+#if VOCALOID_FAMILY == 7 && defined(HAVE_OPENV7_RS)
+    Ov7Handle* openv7 = nullptr;
+    ~VoiceHandle() {
+        if (openv7) {
+            ov7_voice_close(openv7);
+            openv7 = nullptr;
+        }
+    }
 #endif
 };
 
@@ -752,6 +944,7 @@ struct RenderNote {
 
 struct RenderScore {
     int sample_rate = 44100;
+    std::string speaker;
     std::vector<RenderNote> notes;
     std::vector<double> pitch_curve;   // 5 ms grid in MIDI semitones (optional)
     std::vector<double> breathiness;   // 5 ms grid [-1, 1]
@@ -870,8 +1063,10 @@ void mix_daisy_slice(const WavSample& sample, size_t dst_start, size_t dst_len,
         // while transposing pitch cleanly to target_hz, matching DSE/Daisy KeepTimbre synthesis).
         const double t0_src = std::clamp(static_cast<double>(sample.sample_rate) / sample.base_hz, 24.0, 1200.0);
         const double win_half_src = t0_src;
-        std::vector<float> buf(n_samples, 0.0f);
-        std::vector<float> norm(n_samples, 0.0f);
+        thread_local std::vector<float> buf;
+        thread_local std::vector<float> norm;
+        buf.assign(n_samples, 0.0f);
+        norm.assign(n_samples, 0.0f);
 
         double out_pos = 0.0;
         double src_pos = std::min(win_half_src, static_cast<double>(sample.pcm.size() - 1) * 0.5);
@@ -1006,31 +1201,47 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
     if (end_idx <= start_idx) return true;
 
     std::vector<int> ids;
-    for (const auto& tok : phones) {
-        int id = db.resolve_phone_id(tok);
-        if (id >= 0) ids.push_back(id);
+    for (size_t i = 0; i < phones.size(); ++i) {
+        const std::string& next_tok = (i + 1 < phones.size()) ? phones[i + 1] : std::string();
+        auto expanded = db.expand_phone_ids(phones[i], next_tok);
+        ids.insert(ids.end(), expanded.begin(), expanded.end());
     }
     if (ids.empty()) {
-        int id = db.resolve_phone_id(note.lyric);
-        if (id >= 0) ids.push_back(id);
+        auto expanded = db.expand_phone_ids(note.lyric, "");
+        ids.insert(ids.end(), expanded.begin(), expanded.end());
     }
     if (ids.empty()) return false;
+
+    auto is_daisy_vowel = [&](int id) -> bool {
+        if (id < 0 || static_cast<size_t>(id) >= db.phonemes.size()) return false;
+        const std::string& p = db.phonemes[static_cast<size_t>(id)];
+        return p == "a" || p == "i" || p == "M" || p == "e" || p == "o" || p == "N\\"
+            || vocaloid_phones::is_english_vowel(p);
+    };
 
     const double target_hz = 440.0 * std::pow(2.0, (note.midi_tone - 69.0) / 12.0);
     const int sil_id = db.resolve_phone_id("Sil");
     const size_t total_len = end_idx - start_idx;
     size_t nucleus = ids.size() - 1;
-    if (note.language == "en") {
-        for (size_t i = ids.size(); i-- > 0;) {
-            if (vocaloid_phones::is_english_vowel(db.phonemes[ids[i]])) {
-                nucleus = i;
-                break;
+    size_t offglide = ids.size(); // sentinel: no diphthong offglide
+    if (note.language == "en" || ids.size() > 1) {
+        std::vector<size_t> vowel_positions;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (is_daisy_vowel(ids[i])) vowel_positions.push_back(i);
+        }
+        if (!vowel_positions.empty()) {
+            nucleus = vowel_positions.back();
+            // Detect expanded diphthong pair (two consecutive vowels near end of syllable).
+            if (vowel_positions.size() >= 2 && vowel_positions[vowel_positions.size() - 1] == vowel_positions[vowel_positions.size() - 2] + 1) {
+                nucleus = vowel_positions[vowel_positions.size() - 2];
+                offglide = vowel_positions[vowel_positions.size() - 1];
             }
         }
     }
+    const size_t last_vowel_idx = (offglide < ids.size()) ? offglide : nucleus;
     const int vowel_id = ids[nucleus];
     out_last_phone_id = ids.back();
-    size_t coda_count = ids.size() - nucleus - 1;
+    size_t coda_count = ids.size() - last_vowel_idx - 1;
     size_t coda_length = coda_count == 0 ? 0
         : std::min<size_t>(total_len / 4, static_cast<size_t>(0.09 * sr));
     size_t sustain_end = end_idx - coda_length;
@@ -1041,6 +1252,14 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
     bool rendered_any = false;
     int prev = prev_phone_id >= 0 ? prev_phone_id : (sil_id >= 0 ? sil_id : ids.front());
 
+    auto consonant_nominal_sec = [&](int pid) -> double {
+        if (pid < 0 || static_cast<size_t>(pid) >= db.phonemes.size()) return 0.055;
+        const std::string& p = db.phonemes[static_cast<size_t>(pid)];
+        if (p == "s" || p == "S" || p == "h" || p == "C" || p == "p\\" || p == "z" || p == "Z" || p == "f" || p == "T") return 0.072;
+        if (p == "k" || p == "k'" || p == "t" || p == "t'" || p == "p" || p == "p'" || p == "d" || p == "d'" || p == "b" || p == "b'" || p == "g" || p == "g'" || p == "tS" || p == "ts" || p == "dZ" || p == "dz") return 0.045;
+        return 0.055;
+    };
+
     for (size_t k = 0; k <= nucleus; ++k) {
         int cur = ids[k];
         auto ait = db.articulations.find(DaisyDatabase::pair_key(static_cast<uint32_t>(prev), static_cast<uint32_t>(cur)));
@@ -1050,9 +1269,10 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
         if (ait != db.articulations.end()) {
             if (const DaisyUnit* u = db.pick_closest(ait->second, target_hz)) {
                 if (auto pcm = db.load_unit_pcm(*u)) {
+                    size_t nominal = static_cast<size_t>(consonant_nominal_sec(cur) * sr);
                     size_t seg_len = (k < nucleus)
-                        ? std::min<size_t>(max_onset / std::max<size_t>(1, nucleus), pcm->pcm.size())
-                        : std::min<size_t>(std::min<size_t>(total_len / 2, static_cast<size_t>(0.095 * sr)), pcm->pcm.size());
+                        ? std::min<size_t>(std::min(nominal, max_onset / std::max<size_t>(1, nucleus)), pcm->pcm.size())
+                        : std::min<size_t>(std::min<size_t>(total_len / 2, static_cast<size_t>(0.090 * sr)), pcm->pcm.size());
                     if (seg_len > 0 && cursor < sustain_end) {
                         mix_daisy_slice(*pcm, cursor, std::min(seg_len, sustain_end - cursor), note, score,
                                         /*loop_sustain=*/false, /*pitch_track=*/(k == nucleus), mix, sr);
@@ -1067,14 +1287,19 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
         prev = cur;
     }
 
-    // 2. Render sustained stationary vowel/sonorant nucleus with pitch tracking.
+    // 2. Render sustained stationary vowel/sonorant nucleus (and optional diphthong offglide) with pitch tracking.
+    size_t sustain_start = std::min(cursor, sustain_end);
+    size_t sustain_len = sustain_end > sustain_start ? (sustain_end - sustain_start) : 0;
+    size_t primary_end = (offglide < ids.size() && sustain_len > 64)
+        ? (sustain_start + (sustain_len * 72) / 100)
+        : sustain_end;
+
     auto sit = db.stationary.find(static_cast<uint32_t>(vowel_id));
     if (sit != db.stationary.end()) {
         if (const DaisyUnit* u = db.pick_closest(sit->second, target_hz)) {
             if (auto pcm = db.load_unit_pcm(*u)) {
-                size_t sustain_start = std::min(cursor, sustain_end);
-                if (sustain_start < sustain_end) {
-                    mix_daisy_slice(*pcm, sustain_start, sustain_end - sustain_start, note, score,
+                if (sustain_start < primary_end) {
+                    mix_daisy_slice(*pcm, sustain_start, primary_end - sustain_start, note, score,
                                     /*loop_sustain=*/true, /*pitch_track=*/true, mix, sr);
                     rendered_any = true;
                 }
@@ -1095,10 +1320,36 @@ bool render_daisy_note(const DaisyDatabase& db, const RenderNote& note, const Re
         }
     }
 
+    // Render diphthong offglide vowel smoothly if present.
+    if (offglide < ids.size() && primary_end < sustain_end) {
+        int off_id = ids[offglide];
+        auto v2v = db.articulations.find(DaisyDatabase::pair_key(static_cast<uint32_t>(vowel_id), static_cast<uint32_t>(off_id)));
+        if (v2v != db.articulations.end()) {
+            if (const DaisyUnit* u = db.pick_closest(v2v->second, target_hz)) {
+                if (auto pcm = db.load_unit_pcm(*u)) {
+                    size_t trans_len = std::min<size_t>(sustain_end - primary_end, std::min<size_t>(pcm->pcm.size(), static_cast<size_t>(0.055 * sr)));
+                    if (trans_len > 0) {
+                        mix_daisy_slice(*pcm, primary_end, trans_len, note, score, false, true, mix, sr);
+                        rendered_any = true;
+                    }
+                }
+            }
+        }
+        auto sit2 = db.stationary.find(static_cast<uint32_t>(off_id));
+        if (sit2 != db.stationary.end()) {
+            if (const DaisyUnit* u = db.pick_closest(sit2->second, target_hz)) {
+                if (auto pcm = db.load_unit_pcm(*u)) {
+                    mix_daisy_slice(*pcm, primary_end, sustain_end - primary_end, note, score, true, true, mix, sr);
+                    rendered_any = true;
+                }
+            }
+        }
+    }
+
     // 英语闭音节的韵尾在持续元音结束后使用原始音库的过渡音。
     for (size_t k = 0; k < coda_count; ++k) {
-        int from = ids[nucleus + k];
-        int to = ids[nucleus + k + 1];
+        int from = ids[last_vowel_idx + k];
+        int to = ids[last_vowel_idx + k + 1];
         auto articulation = db.articulations.find(DaisyDatabase::pair_key(from, to));
         if (articulation == db.articulations.end() && sil_id >= 0) {
             articulation = db.articulations.find(DaisyDatabase::pair_key(sil_id, to));
@@ -1246,6 +1497,204 @@ void render_formant_note(const VoiceHandle& h, const RenderNote& note, const Ren
 }
 
 #if VOCALOID_FAMILY == 6
+bool has_v6_model_header(const fs::path& path, const char* expected_magic, bool allow_v3) {
+    std::error_code ec;
+    auto sz = fs::file_size(path, ec);
+    if (ec || sz < 144) return false;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    uint8_t hdr[16];
+    if (!f.read(reinterpret_cast<char*>(hdr), 16)) return false;
+    if (std::memcmp(hdr, expected_magic, 4) != 0) return false;
+    uint32_t ver = static_cast<uint32_t>(hdr[8]) | (static_cast<uint32_t>(hdr[9]) << 8)
+                 | (static_cast<uint32_t>(hdr[10]) << 16) | (static_cast<uint32_t>(hdr[11]) << 24);
+    return ver == 6 || (allow_v3 && ver == 3);
+}
+
+int resolve_v6_direct_np_idx(const fs::path& timbre_path, const std::string& model_name) {
+    openv6::V6Registration reg{};
+    reg.timbre_model = model_name;
+    reg.pitch_model = model_name;
+    reg.np_idx = 0;
+    auto known = openv6::speakers::available(reg);
+    for (const auto& sp : known) {
+        if (sp.name.find('(') != std::string::npos) {
+            try {
+                return openv6::speakers::np_idx(reg, sp.row);
+            } catch (...) {
+                return sp.row;
+            }
+        }
+    }
+    try {
+        auto model = openv6::ModelFile::load(timbre_path.string());
+        openv6::json::Value speaker_map;
+        if (model.root().try_get_property("1a314735bf3ab7b6a72db7427319eb09", speaker_map)
+            && speaker_map.kind() == openv6::json::Kind::Object) {
+            int fallback_row = -1;
+            for (auto m : speaker_map.enumerate_object()) {
+                std::string k(m.name);
+                std::string kl = to_lower(k);
+                int idx = m.value.get_int32();
+                if (kl.find("_script") != std::string::npos) continue;
+                if (kl.find("_eng") == std::string::npos) return idx;
+                if (fallback_row < 0) fallback_row = idx;
+            }
+            if (fallback_row >= 0) return fallback_row;
+        }
+        // Fallback: OpenUTAU++ distinct_row (row furthest from median embedding)
+        openv6::json::Value synthesis = model.root().get_property("6b46ed7b862f0e89a13164f3f8658380");
+        int rows = synthesis.get_property("3c77d931295c40d4d75d971398fee8a1")
+            .get_property("b6cb2eef989a98b86bc28bcbaf1cc4d1").get_int32();
+        if (rows <= 1) return 0;
+        auto emb = openv6::ModelFile::floats(synthesis.get_property("084246b66df966440092e15db1a64d20"));
+        int width = static_cast<int>(emb.size()) / rows;
+        std::vector<float> median(width), col(rows);
+        for (int c = 0; c < width; ++c) {
+            for (int r = 0; r < rows; ++r) col[r] = emb[r * width + c];
+            std::sort(col.begin(), col.end());
+            median[c] = (col[(rows - 1) / 2] + col[rows / 2]) * 0.5f;
+        }
+        int best = 0;
+        double far = -1.0;
+        for (int r = 0; r < rows; ++r) {
+            double sum = 0.0;
+            for (int c = 0; c < width; ++c) {
+                double d = emb[r * width + c] - median[c];
+                sum += d * d;
+            }
+            if (sum > far) {
+                far = sum;
+                best = r;
+            }
+        }
+        return best;
+    } catch (...) {
+        return 0;
+    }
+}
+
+std::string find_shared_v6_file(const fs::path& start_dir, const std::string& filename, const char* magic) {
+    fs::path cur = start_dir;
+    for (int depth = 0; depth < 5; ++depth) {
+        for (const char* rel : {"", "Model", "models", "models/vocaloid6", "VOCALOID6/Model"}) {
+            fs::path cand = rel[0] ? (cur / rel / filename) : (cur / filename);
+            if (has_v6_model_header(cand, magic, true)) return cand.string();
+        }
+        if (!cur.has_parent_path() || cur == cur.parent_path()) break;
+        cur = cur.parent_path();
+    }
+    return {};
+}
+
+bool open_openv6_models(VoiceHandle& handle, const fs::path& canonical_root) {
+    std::vector<fs::path> vtb2_files;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(canonical_root, fs::directory_options::skip_permission_denied, ec);
+         it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec) { ec.clear(); continue; }
+        if (it.depth() > 4) { it.disable_recursion_pending(); continue; }
+        if (!it->is_regular_file(ec)) continue;
+        if (to_lower(it->path().extension().string()) == ".vtb2" && has_v6_model_header(it->path(), "VTBR", false)) {
+            vtb2_files.push_back(it->path());
+        }
+    }
+    if (vtb2_files.empty()) return false;
+
+    std::vector<OpenV6ModelSpec> specs;
+    for (const auto& vtb2 : vtb2_files) {
+        fs::path dir = vtb2.parent_path();
+        std::string stem = vtb2.stem().string();
+        fs::path local_vpit = dir / (stem + ".vpit");
+        fs::path local_vtmg = dir / (stem + ".vtmg");
+        std::string shared_pitch;
+        std::string shared_timing;
+        if (!has_v6_model_header(local_vpit, "VPIT", true)) {
+            shared_pitch = find_shared_v6_file(dir, "VOCALOID6.vpit", "VPIT");
+            if (shared_pitch.empty()) continue;
+        }
+        if (!has_v6_model_header(local_vtmg, "VTMG", true)) {
+            shared_timing = find_shared_v6_file(dir, "VOCALOID6.vtmg", "VTMG");
+            if (shared_timing.empty()) continue;
+        }
+        OpenV6ModelSpec spec{};
+        spec.name = stem;
+        spec.dir = dir;
+        spec.timbre_model = stem;
+        spec.pitch_model = stem;
+        spec.shared_pitch = shared_pitch;
+        spec.shared_timing = shared_timing;
+        spec.np_idx = resolve_v6_direct_np_idx(vtb2, stem);
+        spec.language_id = 0;
+        specs.push_back(std::move(spec));
+    }
+    if (specs.empty()) return false;
+
+    auto rank = [](const OpenV6ModelSpec& s) -> int {
+        std::string low = to_lower(s.name);
+        if (low.find("original") != std::string::npos || low.find("default") != std::string::npos || low.find("normal") != std::string::npos) return 0;
+        return 1;
+    };
+    std::sort(specs.begin(), specs.end(), [&](const OpenV6ModelSpec& a, const OpenV6ModelSpec& b) {
+        int ra = rank(a), rb = rank(b);
+        return ra != rb ? ra < rb : a.name < b.name;
+    });
+
+    // Eagerly instantiate the default voice model to verify integrity.
+    const auto& primary = specs.front();
+    openv6::V6Registration reg{};
+    reg.timbre_model = primary.timbre_model;
+    reg.pitch_model = primary.pitch_model;
+    reg.np_idx = primary.np_idx;
+    auto voice = std::make_unique<openv6::V6LocalVoice>(
+        primary.dir.string(), reg, primary.language_id, std::nullopt,
+        primary.shared_timing, primary.shared_pitch);
+    handle.openv6_voices.emplace(primary.name, std::move(voice));
+    handle.openv6_specs = std::move(specs);
+    handle.trainv6_language = 0;
+    return true;
+}
+
+std::string map_crosslingual_to_v6_en_xsampa(const std::string& phonemes) {
+    auto tokens = vocaloid_phones::split(phonemes);
+    std::string out;
+    auto append = [&](const char* tok) {
+        if (!out.empty()) out.push_back(' ');
+        out += tok;
+    };
+    for (const auto& t : tokens) {
+        if (t == "a" || t == "6") append("Q");
+        else if (t == "E" || t == "e" || t == "e_o") append("e");
+        else if (t == "i") append("i:");
+        else if (t == "O" || t == "o") append("O:");
+        else if (t == "u" || t == "M" || t == "M_") append("u:");
+        else if (t == "an") { append("Q"); append("n"); }
+        else if (t == "en") { append("e"); append("n"); }
+        else if (t == "in") { append("i:"); append("n"); }
+        else if (t == "on") { append("O:"); append("n"); }
+        else if (t == "un") { append("u:"); append("n"); }
+        else if (t == "lh" || t == "ll") { append("l"); append("j"); }
+        else if (t == "nh" || t == "J") { append("n"); append("j"); }
+        else if (t == "S" || t == "sh") append("S");
+        else if (t == "Z") append("Z");
+        else if (t == "tS" || t == "ch" || t == "tch" || t == "ts\\h" || t == "ts\\_h") append("tS");
+        else if (t == "dZ" || t == "dj" || t == "dz\\") append("dZ");
+        else if (t == "x" || t == "rr" || t == "H") append("h");
+        else if (t == "4") append("r");
+        else if (t == "U" || t == "w") append("w");
+        else if (t == "I" || t == "y" || t == "j") append("j");
+        else if (t == "N") append("N");
+        else if (t == "k_t") append("k");
+        else if (t == "t_t") append("t");
+        else if (t == "p_t") append("p");
+        else if (t == "s_t") append("s");
+        else if (t == "sil" || t == "Sil" || t == "pau" || t == "sp") append("Sil");
+        else if (t == "br" || t == "Asp") append("br");
+        else append(t.c_str());
+    }
+    return out;
+}
+
 // 已登记的自定义声库必须明确指定音色与音高行，禁止推测说话人。
 void open_trainv6(VoiceHandle& handle, const fs::path& root) {
     auto package = openv6::load_voice_package(root.string());
@@ -1284,6 +1733,33 @@ void open_trainv6(VoiceHandle& handle, const fs::path& root) {
 float* render_trainv6(VoiceHandle& handle, const RenderScore& score, size_t total_samples, size_t* out_len) {
     try {
         if (score.sample_rate != 44100) throw openv6::InvalidDataError("TrainV6 renders at 44100 Hz.");
+        openv6::V6LocalVoice* active_voice = handle.trainv6.get();
+        if (!active_voice && !handle.openv6_specs.empty()) {
+            const OpenV6ModelSpec* chosen = &handle.openv6_specs.front();
+            if (!score.speaker.empty()) {
+                std::string wanted = to_lower(score.speaker);
+                for (const auto& sp : handle.openv6_specs) {
+                    if (to_lower(sp.name) == wanted) {
+                        chosen = &sp;
+                        break;
+                    }
+                }
+            }
+            auto it = handle.openv6_voices.find(chosen->name);
+            if (it == handle.openv6_voices.end()) {
+                openv6::V6Registration reg{};
+                reg.timbre_model = chosen->timbre_model;
+                reg.pitch_model = chosen->pitch_model;
+                reg.np_idx = chosen->np_idx;
+                auto voice = std::make_unique<openv6::V6LocalVoice>(
+                    chosen->dir.string(), reg, chosen->language_id, std::nullopt,
+                    chosen->shared_timing, chosen->shared_pitch);
+                it = handle.openv6_voices.emplace(chosen->name, std::move(voice)).first;
+            }
+            active_voice = it->second.get();
+        }
+        if (!active_voice) throw openv6::InvalidDataError("OpenV6 voice is not loaded.");
+
         auto ticks = [](double seconds) { return static_cast<int64_t>(std::llround(seconds * 960.0)); };
         openv6::V6Score request{};
         request.tempoBpm = 120;
@@ -1298,6 +1774,10 @@ float* render_trainv6(VoiceHandle& handle, const RenderScore& score, size_t tota
             if (note.language == "ja") n.languageId = 0;
             else if (note.language == "en") n.languageId = 1;
             else if (note.language == "zh") n.languageId = 4;
+            else if (note.language == "pt" || note.language == "es" || note.language == "ko") {
+                n.languageId = 1;
+                n.phonemes = map_crosslingual_to_v6_en_xsampa(note.phoneme);
+            }
             else if (!note.language.empty()) throw openv6::InvalidDataError("Unsupported TrainV6 note language: " + note.language);
             request.notes.push_back(std::move(n));
         }
@@ -1320,16 +1800,18 @@ float* render_trainv6(VoiceHandle& handle, const RenderScore& score, size_t tota
         }
         openv6::validate_score(request, false);
         openv6::phonemizer::phonemize_score(request, "");
-        auto audio = handle.trainv6->render(request).samples;
+        auto audio = active_voice->render(request).samples;
         constexpr size_t preroll = 22050;
-        if (audio.size() <= preroll || audio.size() - preroll < total_samples)
+        if (audio.size() <= preroll)
             throw openv6::InvalidDataError("TrainV6 returned incomplete audio.");
+        const size_t avail = audio.size() - preroll;
+        const size_t copy_len = std::min(avail, total_samples);
         auto begin = audio.begin() + preroll;
-        if (!std::all_of(begin, begin + total_samples, [](float value) { return std::isfinite(value); }))
+        if (!std::all_of(begin, begin + copy_len, [](float value) { return std::isfinite(value); }))
             throw openv6::InvalidDataError("TrainV6 returned invalid audio samples.");
-        auto* result = static_cast<float*>(std::malloc(total_samples * sizeof(float)));
+        auto* result = static_cast<float*>(std::calloc(total_samples, sizeof(float)));
         if (!result) throw std::bad_alloc();
-        std::copy_n(begin, total_samples, result);
+        std::copy_n(begin, copy_len, result);
         *out_len = total_samples;
         return result;
     } catch (const std::exception& error) {
@@ -1373,6 +1855,27 @@ VoiceHandle* open_voice_impl(const char* bank_dir) {
         } catch (const std::exception& error) {
             set_error(std::string("TrainV6 open: ") + error.what());
             return nullptr;
+        }
+    }
+    try {
+        if (open_openv6_models(*h, canonical_root)) {
+            return h.release();
+        }
+    } catch (const std::exception& error) {
+        set_error(std::string("OpenV6 open: ") + error.what());
+    }
+#endif
+
+#if VOCALOID_FAMILY == 7 && defined(HAVE_OPENV7_RS)
+    {
+        char err_buf[512] = {};
+        Ov7Handle* v7 = ov7_voice_open(canonical_root.c_str(), err_buf, sizeof(err_buf));
+        if (v7) {
+            h->openv7 = v7;
+            return h.release();
+        }
+        if (err_buf[0] != '\0') {
+            set_error(std::string("OpenV7 open: ") + err_buf);
         }
     }
 #endif
@@ -1513,6 +2016,9 @@ float* render_impl(void* handle, const char* score_json, size_t* out_len) {
         double sr = sr_val->as_double(44100.0);
         if (sr >= 8000 && sr <= 192000) score.sample_rate = static_cast<int>(sr);
     }
+    if (const auto* sp_val = root.get("speaker")) {
+        score.speaker = sp_val->as_string("");
+    }
 
     auto read_curve = [&](const char* key, std::vector<double>& dest) {
         if (const auto* arr = root.get(key); arr && arr->type == JsonValue::Array) {
@@ -1548,12 +2054,37 @@ float* render_impl(void* handle, const char* score_json, size_t* out_len) {
     // Cap at 10 minutes to prevent OOM on malformed input.
     total_samples = std::min<size_t>(total_samples, static_cast<size_t>(score.sample_rate) * 600);
 #if VOCALOID_FAMILY == 6
-    if (h->trainv6) {
+    if (h->trainv6 || !h->openv6_specs.empty()) {
         if (total_sec > 600.0) {
             set_error("TrainV6 score duration exceeds 600 seconds.");
             return nullptr;
         }
         return render_trainv6(*h, score, total_samples, out_len);
+    }
+#endif
+#if VOCALOID_FAMILY == 7 && defined(HAVE_OPENV7_RS)
+    if (h->openv7) {
+        if (total_sec > 600.0) {
+            set_error("OpenV7 score duration exceeds 600 seconds.");
+            return nullptr;
+        }
+        char err_buf[512] = {};
+        size_t rust_len = 0;
+        float* rust_samples = ov7_voice_render(h->openv7, score_json, total_samples, &rust_len, err_buf, sizeof(err_buf));
+        if (!rust_samples || rust_len == 0) {
+            set_error(err_buf[0] ? std::string("OpenV7 render: ") + err_buf : "OpenV7 render failed");
+            return nullptr;
+        }
+        auto* out_buf = static_cast<float*>(std::malloc(rust_len * sizeof(float)));
+        if (!out_buf) {
+            ov7_free_samples(rust_samples, rust_len);
+            set_error("out of memory allocating OpenV7 audio buffer");
+            return nullptr;
+        }
+        std::memcpy(out_buf, rust_samples, rust_len * sizeof(float));
+        ov7_free_samples(rust_samples, rust_len);
+        *out_len = rust_len;
+        return out_buf;
     }
 #endif
     std::vector<float> mix(total_samples, 0.0f);
@@ -1612,8 +2143,32 @@ char* speakers_impl(void* handle) {
     auto* h = static_cast<VoiceHandle*>(handle);
     std::string engine = VOCALOID_FAMILY == 7 ? "Vocaloid7" : (VOCALOID_FAMILY == 6 ? "Vocaloid6" : "Vocaloid4");
     std::string mode = h->has_daisy_db ? "daisy_ddb" : (h->has_open_wav ? "open_wav" : "unavailable");
+#if VOCALOID_FAMILY == 7 && defined(HAVE_OPENV7_RS)
+    if (h->openv7) {
+        char* raw = ov7_voice_speakers_json(h->openv7);
+        if (raw) {
+            char* copy = dup_cstring(raw);
+            ov7_free_string(raw);
+            return copy;
+        }
+    }
+#endif
 #if VOCALOID_FAMILY == 6
     if (h->trainv6) mode = "trainv6_custom";
+    else if (!h->openv6_specs.empty()) {
+        std::string json = "[";
+        for (size_t i = 0; i < h->openv6_specs.size(); ++i) {
+            if (i > 0) json.push_back(',');
+            std::string esc;
+            for (char c : h->openv6_specs[i].name) {
+                if (c == '"' || c == '\\') esc.push_back('\\');
+                esc.push_back(c);
+            }
+            json += "{\"id\":\"" + esc + "\",\"name\":\"" + esc + "\",\"engine\":\"Vocaloid6\",\"mode\":\"openv6_native\",\"vqm\":false,\"protected\":false}";
+        }
+        json.push_back(']');
+        return dup_cstring(json);
+    }
 #endif
     std::string escaped;
     for (char c : h->name) {

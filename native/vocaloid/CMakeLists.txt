@@ -43,6 +43,18 @@ endif()
 set_target_properties(trainv6 PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 target_link_libraries(vocaloid6 PRIVATE trainv6)
 
+# OpenV7 Rust staticlib (Freeloid MIT), linked into libvocaloid7.so when provided.
+set(OPENV7_RUST_LIB "" CACHE FILEPATH "Path to libopenv7_rs.a static library")
+if(OPENV7_RUST_LIB AND EXISTS "${OPENV7_RUST_LIB}")
+    target_compile_definitions(vocaloid7 PRIVATE HAVE_OPENV7_RS=1)
+    target_link_libraries(vocaloid7 PRIVATE "${OPENV7_RUST_LIB}" Threads::Threads)
+    if(ANDROID)
+        target_link_libraries(vocaloid7 PRIVATE dl log)
+    elseif(UNIX)
+        target_link_libraries(vocaloid7 PRIVATE dl)
+    endif()
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
     foreach(family IN ITEMS 4 6 7)

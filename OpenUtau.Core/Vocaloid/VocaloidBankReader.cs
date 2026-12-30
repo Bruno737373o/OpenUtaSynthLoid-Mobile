@@ -34,6 +34,10 @@ namespace OpenUtau.Core.Vocaloid {
         public bool IsTrainV6Package { get; init; }
         public string? TrainV6Diagnostic { get; init; }
         public bool RequiresVocaloidRuntime { get; init; }
+        /// <summary>是否检测到可直接由内置 OpenV6 引擎加载的原始 V6 模型组（ver=6 .vtb2/.vpit/.vtmg）。</summary>
+        public bool IsOpenV6Ready { get; init; }
+        /// <summary>是否检测到可直接由内置 OpenV7/Freeloid 引擎加载的原始 V7 模型组（ver=16 .vtb2/.vpit + .vtmg）。</summary>
+        public bool IsOpenV7Ready { get; init; }
     }
 
     public static class VocaloidBankReader {
@@ -58,7 +62,7 @@ namespace OpenUtau.Core.Vocaloid {
         };
 
         private static readonly string[] V7ManifestFiles = {
-            "v7voice.json", "vocaloid7.json", "v7config.json",
+            "v7voice.json", "vocaloid7.json", "v7config.json", "voicebank.json",
         };
 
         private static readonly string[] GenericManifestFiles = {
@@ -154,7 +158,7 @@ namespace OpenUtau.Core.Vocaloid {
                 string? v7Manifest = rootFiles.FirstOrDefault(path => Path.GetExtension(path).Equals(".vmanifest", StringComparison.OrdinalIgnoreCase));
                 if (v7Manifest != null) {
                     string fullDirectory = Path.GetFullPath(dir);
-                    if (seen.Add(fullDirectory)) results.Add(ReadVocaloid7Metadata(fullDirectory, v7Manifest));
+                    if (seen.Add(fullDirectory)) results.Add(ReadVocaloid7Metadata(fullDirectory, v7Manifest, index));
                     return true;
                 }
                 var rootFileNames = new HashSet<string>(
@@ -218,22 +222,26 @@ namespace OpenUtau.Core.Vocaloid {
                 bool hasWav = allFiles.Any(f => Path.GetExtension(f).Equals(".wav", StringComparison.OrdinalIgnoreCase));
                 bool hasOnnx = allFiles.Any(f => Path.GetExtension(f).Equals(".onnx", StringComparison.OrdinalIgnoreCase));
                 bool hasReadableDaisy = HasReadableDaisyPair(allFiles);
+                bool hasValidV6Triplet = HasValidOpenV6Models(dir, allFiles);
+                bool hasValidV7Triplet = HasValidOpenV7Models(dir, allFiles);
 
-                bool explicitV6 = commercialV6 || (hasV6Manifest || meta.Family == VocaloidBankFamily.Vocaloid6)
-                    && !hasExplicitV7Binary && !hasV7Manifest;
-                VocaloidBankFamily family = explicitV6 ? VocaloidBankFamily.Vocaloid6 : hasV7
+                bool explicitV6 = commercialV6 || hasValidV6Triplet || (hasV6Manifest || meta.Family == VocaloidBankFamily.Vocaloid6)
+                    && !hasExplicitV7Binary && !hasV7Manifest && !hasValidV7Triplet;
+                VocaloidBankFamily family = explicitV6 ? VocaloidBankFamily.Vocaloid6 : (hasV7 || hasValidV7Triplet)
                     ? VocaloidBankFamily.Vocaloid7
                     : (hasV6 ? VocaloidBankFamily.Vocaloid6 : VocaloidBankFamily.Vocaloid4);
-                bool likelyProtected = commercialV6 || (family switch {
-                    VocaloidBankFamily.Vocaloid7 => !hasReadableDaisy && !hasWav && !hasOnnx,
-                    VocaloidBankFamily.Vocaloid6 => !hasReadableDaisy && !hasOnnx && !hasWav,
+                bool requiresRuntime = (commercialV6 && !hasValidV6Triplet)
+                    || (family == VocaloidBankFamily.Vocaloid7 && !hasValidV7Triplet && !hasReadableDaisy && !hasWav);
+                bool likelyProtected = requiresRuntime || (family switch {
+                    VocaloidBankFamily.Vocaloid7 => !hasValidV7Triplet && !hasReadableDaisy && !hasWav && !hasOnnx,
+                    VocaloidBankFamily.Vocaloid6 => !hasValidV6Triplet && !hasReadableDaisy && !hasOnnx && !hasWav,
                     _ => !hasWav && !hasReadableDaisy,
                 });
 
                 string fullDir = Path.GetFullPath(dir);
                 if (!seen.Add(fullDir)) return true;
 
-                if (commercialV6) {
+                if (commercialV6 || hasValidV6Triplet) {
                     var modelFolders = modelFiles.Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                     if (string.IsNullOrWhiteSpace(meta.Name) && modelFolders.Count == 1)
                         meta.Name = Path.GetFileName(modelFolders[0]) ?? string.Empty;
@@ -266,8 +274,10 @@ namespace OpenUtau.Core.Vocaloid {
                     HasOpenWavs = hasWav,
                     HasOpenOnnx = hasOnnx,
                     HasReadableDaisyDb = hasReadableDaisy,
-                    RequiresVocaloidRuntime = commercialV6,
+                    RequiresVocaloidRuntime = requiresRuntime,
                     LikelyProtected = likelyProtected,
+                    IsOpenV6Ready = family == VocaloidBankFamily.Vocaloid6 && hasValidV6Triplet,
+                    IsOpenV7Ready = family == VocaloidBankFamily.Vocaloid7 && hasValidV7Triplet,
                 });
                 return true;
             } catch {
@@ -325,7 +335,7 @@ namespace OpenUtau.Core.Vocaloid {
         }
 
         /// <summary>读取 VOCALOID7 声库名称及 VoiceType 清单，保留原始模型。</summary>
-        private static VocaloidBankInfo ReadVocaloid7Metadata(string directory, string manifestPath) {
+        private static VocaloidBankInfo ReadVocaloid7Metadata(string directory, string manifestPath, ScanIndex index) {
             string bankName = Path.GetFileName(directory);
             string language = "ja";
             var voiceTypes = new List<string>();
@@ -354,11 +364,12 @@ namespace OpenUtau.Core.Vocaloid {
                     && !voiceTypes.Contains(value, StringComparer.OrdinalIgnoreCase)) voiceTypes.Add(value);
             }
 
-            var allFiles = Directory.EnumerateFiles(directory).ToList();
-            CollectFilesBounded(directory, allFiles, maxDepth: 3);
+            var allFiles = new List<string>(index.Files(directory));
+            CollectFilesBounded(directory, allFiles, maxDepth: 3, index);
             bool hasWav = allFiles.Any(f => Path.GetExtension(f).Equals(".wav", StringComparison.OrdinalIgnoreCase));
             bool hasOnnx = allFiles.Any(f => Path.GetExtension(f).Equals(".onnx", StringComparison.OrdinalIgnoreCase));
             bool hasReadableDaisy = HasReadableDaisyPair(allFiles);
+            bool hasValidV7 = HasValidOpenV7Models(directory, allFiles);
 
             return new VocaloidBankInfo {
                 Name = bankName,
@@ -371,8 +382,102 @@ namespace OpenUtau.Core.Vocaloid {
                 HasOpenWavs = hasWav,
                 HasOpenOnnx = hasOnnx,
                 HasReadableDaisyDb = hasReadableDaisy,
-                LikelyProtected = !hasReadableDaisy && !hasWav && !hasOnnx,
+                IsOpenV7Ready = hasValidV7,
+                RequiresVocaloidRuntime = !hasValidV7 && !hasReadableDaisy && !hasWav,
+                LikelyProtected = !hasValidV7 && !hasReadableDaisy && !hasWav && !hasOnnx,
             };
+        }
+
+        /// <summary>校验 VOCALOID 模型文件的 16 字节文件头（VTBR/VPIT/VTMG 及版本号），避免将空占位文件误判为可用模型。</summary>
+        private static bool HasModelHeader(string path, string expectedMagic, uint expectedVersion, bool allowV3 = false) {
+            try {
+                var fi = new FileInfo(path);
+                if (!fi.Exists || fi.Length < 144) return false;
+                byte[] hdr = new byte[16];
+                using var fs = File.OpenRead(path);
+                if (fs.Read(hdr, 0, 16) < 16) return false;
+                if (hdr[0] != expectedMagic[0] || hdr[1] != expectedMagic[1]
+                    || hdr[2] != expectedMagic[2] || hdr[3] != expectedMagic[3]) {
+                    return false;
+                }
+                uint ver = (uint)(hdr[8] | (hdr[9] << 8) | (hdr[10] << 16) | (hdr[11] << 24));
+                return ver == expectedVersion || (allowV3 && ver == 3);
+            } catch {
+                return false;
+            }
+        }
+
+        private static bool HasSharedTimingOrPitch(string startDir, string fileName, string magic, uint expectedVersion, string familySubdir) {
+            try {
+                string? cur = Path.GetFullPath(startDir);
+                for (int depth = 0; depth < 5 && !string.IsNullOrEmpty(cur); depth++) {
+                    foreach (string rel in new[] { "", "Model", "model", "models", Path.Combine("models", familySubdir) }) {
+                        string cand = string.IsNullOrEmpty(rel) ? Path.Combine(cur, fileName) : Path.Combine(cur, rel, fileName);
+                        if (HasModelHeader(cand, magic, expectedVersion, allowV3: true)) return true;
+                    }
+                    cur = Path.GetDirectoryName(cur);
+                }
+                string? envPath = Environment.GetEnvironmentVariable(familySubdir == "vocaloid7" ? "VOCALOID7_VTMG" : "VOCALOID6_VTMG");
+                if (!string.IsNullOrEmpty(envPath) && HasModelHeader(envPath, magic, expectedVersion, allowV3: true)) return true;
+                string? envDir = Environment.GetEnvironmentVariable("VOCALOID_MODELS_PATH");
+                if (!string.IsNullOrEmpty(envDir)) {
+                    foreach (string rel in new[] { fileName, Path.Combine(familySubdir, fileName) }) {
+                        if (HasModelHeader(Path.Combine(envDir, rel), magic, expectedVersion, allowV3: true)) return true;
+                    }
+                }
+                if (PathManager.Inst != null) {
+                    foreach (string root in new[] { PathManager.Inst.SingersInstallPath }.Concat(PathManager.Inst.SingersPaths ?? [])) {
+                        if (string.IsNullOrWhiteSpace(root)) continue;
+                        string cand = Path.Combine(root, "models", familySubdir, fileName);
+                        if (HasModelHeader(cand, magic, expectedVersion, allowV3: true)) return true;
+                    }
+                }
+            } catch {
+                // 非致命错误，回退到未就绪状态。
+            }
+            return false;
+        }
+
+        private static bool HasValidOpenV6Models(string bankDir, List<string> allFiles) {
+            foreach (string vtb2 in allFiles.Where(f => Path.GetExtension(f).Equals(".vtb2", StringComparison.OrdinalIgnoreCase))) {
+                if (!HasModelHeader(vtb2, "VTBR", 6)) continue;
+                string dir = Path.GetDirectoryName(vtb2) ?? bankDir;
+                string stem = Path.GetFileNameWithoutExtension(vtb2);
+                bool hasPitch = HasModelHeader(Path.Combine(dir, stem + ".vpit"), "VPIT", 6, allowV3: true)
+                    || HasSharedTimingOrPitch(dir, "VOCALOID6.vpit", "VPIT", 6, "vocaloid6");
+                bool hasTiming = HasModelHeader(Path.Combine(dir, stem + ".vtmg"), "VTMG", 6, allowV3: true)
+                    || HasSharedTimingOrPitch(dir, "VOCALOID6.vtmg", "VTMG", 6, "vocaloid6");
+                if (hasPitch && hasTiming) return true;
+            }
+            return false;
+        }
+
+        private static bool HasValidOpenV7Models(string bankDir, List<string> allFiles) {
+            // 检查 VOCALOID7 原生模型（VTBR ver=16 + VPIT ver=16 + VTMG ver=3/16）。
+            var candidates = allFiles.Where(f => Path.GetExtension(f).Equals(".vtb2", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (candidates.Count == 0) {
+                // 清单可能位于 Resource/Voice/，模型位于同级 Model/ 目录。
+                string? cur = Path.GetFullPath(bankDir);
+                for (int depth = 0; depth < 3 && !string.IsNullOrEmpty(cur); depth++) {
+                    string modelDir = Path.Combine(cur, "Model");
+                    if (Directory.Exists(modelDir)) {
+                        try {
+                            candidates.AddRange(Directory.EnumerateFiles(modelDir, "*.vtb2", SearchOption.TopDirectoryOnly));
+                        } catch { }
+                    }
+                    cur = Path.GetDirectoryName(cur);
+                }
+            }
+            foreach (string vtb2 in candidates) {
+                if (!HasModelHeader(vtb2, "VTBR", 16)) continue;
+                string dir = Path.GetDirectoryName(vtb2) ?? bankDir;
+                string stem = Path.GetFileNameWithoutExtension(vtb2);
+                bool hasPitch = HasModelHeader(Path.Combine(dir, stem + ".vpit"), "VPIT", 16, allowV3: true);
+                bool hasTiming = HasModelHeader(Path.Combine(dir, stem + ".vtmg"), "VTMG", 16, allowV3: true)
+                    || HasSharedTimingOrPitch(dir, "VOCALOID7.vtmg", "VTMG", 16, "vocaloid7");
+                if (hasPitch && hasTiming) return true;
+            }
+            return false;
         }
 
         private sealed class ParsedMeta {
@@ -388,7 +493,7 @@ namespace OpenUtau.Core.Vocaloid {
         private static ParsedMeta ReadMetadata(string dir, HashSet<string> rootFileNames) {
             var meta = new ParsedMeta();
 
-            foreach (var jsonName in new[] { "v7voice.json", "vocaloid7.json", "v7config.json", "v6voice.json", "vocaloid6.json", "ai_voice.json", "ai_config.json", "v6config.json", "v4voice.json", "vocaloid4.json", "vocaloid.json" }) {
+            foreach (var jsonName in new[] { "v7voice.json", "vocaloid7.json", "v7config.json", "voicebank.json", "v6voice.json", "vocaloid6.json", "ai_voice.json", "ai_config.json", "v6config.json", "v4voice.json", "vocaloid4.json", "vocaloid.json" }) {
                 if (!rootFileNames.Contains(jsonName)) continue;
                 try {
                     var obj = JObject.Parse(File.ReadAllText(Path.Combine(dir, jsonName), Encoding.UTF8));

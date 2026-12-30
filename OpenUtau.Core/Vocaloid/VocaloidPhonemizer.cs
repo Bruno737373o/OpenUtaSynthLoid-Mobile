@@ -6,8 +6,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using OpenUtau.Api;
+using OpenUtau.Core.G2p;
 using OpenUtau.Core.SynthV;
 using OpenUtau.Core.Ustx;
+using OpenUtau.Core.Util;
 
 namespace OpenUtau.Core.Vocaloid {
     public abstract class VocaloidBasePhonemizer : Phonemizer {
@@ -144,15 +146,29 @@ namespace OpenUtau.Core.Vocaloid {
                 }
                 i++;
             }
-            if (tokens.Count > 0) return string.Join(" ", tokens);
+            if (tokens.Count > 0) {
+                AssimilateJapaneseNasal(tokens);
+                return string.Join(" ", tokens);
+            }
 
-            // Greedy multi-syllable romaji segmentation (e.g. "sakura" -> "s a k M 4 a")
+            // Greedy multi-syllable romaji segmentation (e.g. "sakura" -> "s a k M 4 a", "gakkou" -> "g a cl k o M")
             var romajiOut = new List<string>();
             int pos = 0;
             while (pos < lower.Length) {
                 if (lower[pos] == 'n' && pos + 1 < lower.Length && lower[pos + 1] == 'n') {
                     romajiOut.Add("N\\");
                     pos += (pos + 2 < lower.Length && "aiueoy".Contains(lower[pos + 2])) ? 1 : 2;
+                    continue;
+                }
+                if (pos + 1 < lower.Length && lower[pos] == lower[pos + 1]
+                    && "bcdfghjklmpqrstvwxyz".Contains(lower[pos])) {
+                    romajiOut.Add("cl");
+                    pos++;
+                    continue;
+                }
+                if (pos + 2 < lower.Length && lower.AsSpan(pos, 3).Equals("tch", StringComparison.Ordinal)) {
+                    romajiOut.Add("cl");
+                    pos++;
                     continue;
                 }
                 bool matched = false;
@@ -170,11 +186,55 @@ namespace OpenUtau.Core.Vocaloid {
                 }
                 if (!matched) pos++;
             }
-            return romajiOut.Count > 0 ? string.Join(" ", romajiOut) : lower;
+            if (romajiOut.Count > 0) {
+                AssimilateJapaneseNasal(romajiOut);
+                return string.Join(" ", romajiOut);
+            }
+            return lower;
+        }
+
+        /// <summary>根据后续辅音调整日语拨音 N\ 的同化音位（双唇 m、齿龈 n、软腭 N）。</summary>
+        private static void AssimilateJapaneseNasal(List<string> tokens) {
+            for (int i = 0; i + 1 < tokens.Count; i++) {
+                if (tokens[i] != "N\\") continue;
+                string next = tokens[i + 1];
+                if (next is "p" or "p'" or "b" or "b'" or "m" or "m'") {
+                    tokens[i] = "m";
+                } else if (next is "k" or "k'" or "g" or "g'") {
+                    tokens[i] = "N";
+                } else if (next is "t" or "t'" or "d" or "d'" or "n" or "J" or "4" or "4'" or "ts" or "tS" or "dz" or "dZ") {
+                    tokens[i] = "n";
+                }
+            }
+        }
+
+        private static readonly Lazy<Dictionary<string, string[]>> StressedCmuDict = new(LoadStressedCmuDict);
+
+        /// <summary>直接从内嵌 CMUdict 加载保留重音数字 (0/1/2) 的英语词典，区分非重读央元音 AH0 (@) 与重读 AH1 (V)。</summary>
+        private static Dictionary<string, string[]> LoadStressedCmuDict() {
+            var dict = new Dictionary<string, string[]>(140000, StringComparer.OrdinalIgnoreCase);
+            try {
+                string[] lines = Zip.ExtractText(OpenUtau.Core.G2p.Data.Resources.g2p_arpabet, "dict.txt");
+                foreach (string raw in lines) {
+                    if (string.IsNullOrWhiteSpace(raw) || raw.StartsWith(";;;", StringComparison.Ordinal)) continue;
+                    string line = raw;
+                    int hash = line.IndexOf('#');
+                    if (hash >= 0) line = line[..hash];
+                    int sep = line.IndexOf("  ", StringComparison.Ordinal);
+                    if (sep <= 0) continue;
+                    string word = line[..sep].Trim();
+                    if (word.Length == 0 || word.EndsWith(')')) continue;
+                    string[] phones = line[(sep + 2)..].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    if (phones.Length > 0) dict.TryAdd(word, phones);
+                }
+            } catch {
+                // 资源不可用时回退至默认 ArpabetG2p。
+            }
+            return dict;
         }
 
         private static string ConvertEnglish(string trimmed) {
-            string normalized = trimmed.Replace('’', '\'').Replace('‘', '\'');
+            string normalized = trimmed.Replace('’', '\'').Replace('‘', '\'').Replace('–', '-').Replace('—', '-');
             var words = normalized.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
             var phones = new List<string>();
             foreach (string word in words) {
@@ -188,18 +248,107 @@ namespace OpenUtau.Core.Vocaloid {
 
         private static string ConvertEnglishWord(string lower) {
             if (EnWordToXSampa.TryGetValue(lower, out string? exact)) return exact;
+
+            // 连字符复合词逐段转换（如 "star-light" -> "s t Q@ l aI t"）。
+            if (lower.Contains('-') && lower.Length > 1) {
+                string[] parts = lower.Split('-', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 1) {
+                    return string.Join(" ", parts.Select(ConvertEnglishWord));
+                }
+            }
+
+            if (TryLookupStressedArpabet(lower, out string[]? stressed)) {
+                return MapArpabetToXSampa(stressed!);
+            }
+
+            // 处理词典未收录的常见英语缩略形式（如 *n't、*'re、*'ve、*'ll、*'d、*'m、*'s）。
+            if (TryConvertEnglishContraction(lower, out string contractionPhones)) {
+                return contractionPhones;
+            }
+
             var svPhones = SynthVBasePhonemizer.ConvertToPhonemes(lower, "english");
-            var mapped = new List<string>(svPhones.Count);
-            for (int i = 0; i < svPhones.Count; i++) {
-                string phone = svPhones[i];
+            return MapArpabetToXSampa(svPhones);
+        }
+
+        private static bool TryLookupStressedArpabet(string word, out string[]? phones) {
+            var dict = StressedCmuDict.Value;
+            if (dict.TryGetValue(word, out phones)) return true;
+            if (word.EndsWith('\'') && word.Length > 2 && dict.TryGetValue(word[..^1] + "g", out phones)) return true;
+            return false;
+        }
+
+        private static bool TryConvertEnglishContraction(string lower, out string result) {
+            result = string.Empty;
+            int apo = lower.LastIndexOf('\'');
+            if (apo <= 0 || apo >= lower.Length - 1) return false;
+            string stem = lower[..apo];
+            string suffix = lower[(apo + 1)..];
+            if (suffix == "t" && stem.EndsWith("n", StringComparison.Ordinal) && stem.Length > 1) {
+                string baseWord = stem[..^1];
+                result = ConvertEnglishWord(baseWord) + " n t";
+                return true;
+            }
+            string? suffixPhones = suffix switch {
+                "m" => "m",
+                "re" => "@r",
+                "ve" => "v",
+                "ll" => "@l",
+                "d" => "d",
+                _ => null,
+            };
+            if (suffixPhones != null) {
+                result = ConvertEnglishWord(stem) + " " + suffixPhones;
+                return true;
+            }
+            if (suffix == "s") {
+                string stemPhones = ConvertEnglishWord(stem);
+                string lastPhone = stemPhones.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? string.Empty;
+                string sPhone = lastPhone is "s" or "z" or "S" or "Z" or "tS" or "dZ"
+                    ? "I z"
+                    : lastPhone is "p" or "t" or "k" or "f" or "T"
+                        ? "s"
+                        : "z";
+                result = stemPhones + " " + sPhone;
+                return true;
+            }
+            return false;
+        }
+
+        private static string MapArpabetToXSampa(IReadOnlyList<string> arpabet) {
+            var mapped = new List<string>(arpabet.Count);
+            for (int i = 0; i < arpabet.Count; i++) {
+                string raw = arpabet[i];
+                char stress = raw.Length > 0 && char.IsDigit(raw[^1]) ? raw[^1] : '\0';
+                string basePhone = (stress != '\0' ? raw[..^1] : raw).ToLowerInvariant();
+
                 // 英语闭音节中的 r 音使用 VOCALOID 的卷舌元音，避免把韵尾当作独立重读音。
-                if (i + 1 < svPhones.Count && svPhones[i + 1] == "r"
-                    && (i + 2 == svPhones.Count || !EnglishArpabetVowels.Contains(svPhones[i + 2]))
-                    && EnglishRhoticVowels.TryGetValue(phone, out string? rhotic)) {
-                    mapped.Add(rhotic);
-                    i++;
+                if (i + 1 < arpabet.Count) {
+                    string nextRaw = arpabet[i + 1];
+                    string nextBase = (nextRaw.Length > 0 && char.IsDigit(nextRaw[^1]) ? nextRaw[..^1] : nextRaw).ToLowerInvariant();
+                    bool nextIsCodaR = nextBase == "r";
+                    if (nextIsCodaR) {
+                        bool followedByVowel = false;
+                        if (i + 2 < arpabet.Count) {
+                            string afterRaw = arpabet[i + 2];
+                            string afterBase = (afterRaw.Length > 0 && char.IsDigit(afterRaw[^1]) ? afterRaw[..^1] : afterRaw).ToLowerInvariant();
+                            followedByVowel = EnglishArpabetVowels.Contains(afterBase);
+                        }
+                        if (!followedByVowel && EnglishRhoticVowels.TryGetValue(basePhone, out string? rhotic)) {
+                            mapped.Add(rhotic);
+                            i++;
+                            continue;
+                        }
+                    }
+                }
+
+                if (basePhone == "ah") {
+                    mapped.Add(stress == '0' ? "@" : "V");
+                } else if (basePhone == "er") {
+                    mapped.Add("@r");
+                } else if (basePhone == "iy" && stress == '0' && i == arpabet.Count - 1) {
+                    mapped.Add("i:");
                 } else {
-                    mapped.Add(ArpabetToVocaloidXSampa.TryGetValue(phone, out string? x) ? x : phone);
+                    mapped.Add(ArpabetToVocaloidXSampa.TryGetValue(basePhone, out string? x) ? x : basePhone);
                 }
             }
             return string.Join(" ", mapped);
@@ -212,8 +361,10 @@ namespace OpenUtau.Core.Vocaloid {
             ["ah"] = "Q", ["oh"] = "@U", ["star"] = "s t Q@", ["dream"] = "d r i: m",
             ["a"] = "@", ["i"] = "aI", ["we"] = "w i:", ["she"] = "S i:",
             ["he"] = "h i:", ["about"] = "@ b aU t", ["away"] = "@ w eI",
-            ["don't"] = "d @U n t", ["can't"] = "k { n t", ["i'm"] = "aI m",
-            ["it's"] = "I t s", ["we're"] = "w I@", ["you're"] = "j U@",
+            ["don't"] = "d @U n t", ["can't"] = "k { n t", ["won't"] = "w @U n t",
+            ["i'm"] = "aI m", ["it's"] = "I t s", ["that's"] = "D { t s",
+            ["let's"] = "l e t s", ["we're"] = "w I@", ["you're"] = "j U@",
+            ["they're"] = "D e@",
         };
 
         private static readonly Dictionary<string, string> ArpabetToVocaloidXSampa = new(StringComparer.OrdinalIgnoreCase) {
@@ -231,8 +382,9 @@ namespace OpenUtau.Core.Vocaloid {
         };
 
         private static readonly Dictionary<string, string> EnglishRhoticVowels = new(StringComparer.Ordinal) {
-            ["aa"] = "Q@", ["ao"] = "O@", ["eh"] = "e@", ["ih"] = "I@",
-            ["iy"] = "I@", ["uh"] = "U@",
+            ["aa"] = "Q@", ["ao"] = "O@", ["eh"] = "e@", ["ey"] = "e@",
+            ["ih"] = "I@", ["iy"] = "I@", ["uh"] = "U@", ["uw"] = "U@",
+            ["ax"] = "@r", ["ah"] = "@r",
         };
 
         // VOCALOID 英语符号区分大小写；保留旧工程中手写的短符号。

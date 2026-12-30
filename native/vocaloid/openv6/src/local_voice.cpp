@@ -308,8 +308,11 @@ V6LocalVoice::V6LocalVoice(const std::string& models, const V6Registration& regi
     if (!fs::exists(pitch_path) && !shared_pitch.empty()) pitch_path = shared_pitch;
     condition_ = registration.timing_condition.value_or(timing::Conditions[s5_language(language)][0]);
     auto timing_model = std::make_shared<VtmgModel>(VtmgModel::load(timing_path));
-    // A custom timing model can have a single condition and no registered index.
-    if (!registration.timing_condition && timing_model->conditions() == 1) condition_ = 0;
+    // A custom or per-voice timing model can have fewer conditions than shared VOCALOID6.vtmg.
+    if (!registration.timing_condition && timing_model->conditions() > 0 &&
+        (condition_ < 0 || condition_ >= timing_model->conditions())) {
+        condition_ = 0;
+    }
     if (condition_ < 0 || condition_ >= timing_model->conditions())
         throw InvalidDataError("Registered timing condition is outside the original model.");
     synthesizer_ = std::make_unique<V6Synthesizer>(

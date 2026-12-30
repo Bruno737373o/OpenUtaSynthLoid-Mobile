@@ -127,7 +127,7 @@ namespace OpenUtauMobile.Services
                 await StageSynthVPackageAsync(source, stagingRoot, progress, token);
                 return;
             }
-            if (sourceExt is ".ddb" or ".ddi" or ".vvd" or ".vdb" or ".v4db" or ".v5db" or ".v6" or ".v6db" or ".v7" or ".v7db" or ".vvoice" or ".v6voice" or ".v7voice" or ".vtb2" or ".vbank" or ".vmanifest")
+            if (sourceExt is ".ddb" or ".ddi" or ".vvd" or ".vdb" or ".v4db" or ".v5db" or ".v6" or ".v6db" or ".v7" or ".v7db" or ".vvoice" or ".v6voice" or ".v7voice" or ".vtb2" or ".vpit" or ".vtmg" or ".vbank" or ".vmanifest")
             {
                 await StageVocaloidPackageAsync(source, stagingRoot, progress, token);
                 return;
@@ -302,6 +302,16 @@ namespace OpenUtauMobile.Services
                 {
                     await CopyAsync(companion, Path.Combine(bankDir, Path.GetFileName(companion)), token);
                 }
+            }
+
+            if (ext == ".vtmg")
+            {
+                bool isSharedV6 = fileName.Contains("vocaloid6", StringComparison.OrdinalIgnoreCase);
+                string sharedDir = Path.Combine(stagingRoot, "models", isSharedV6 ? "vocaloid6" : "vocaloid7");
+                Directory.CreateDirectory(sharedDir);
+                await CopyAsync(source, Path.Combine(sharedDir, fileName), token);
+                progress.Report((70, fileName));
+                return;
             }
 
             if (ext == ".vmanifest")

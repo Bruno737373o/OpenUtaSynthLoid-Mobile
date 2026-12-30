@@ -21,7 +21,7 @@ const StringMap<std::string>& japanese() {
     static const auto map = pairs({"a a", "i i", "M u", "e e", "o o", "k k", "k' ky", "g g", "g' gy", "s s", "S sh", "t t",
         "t' ty", "d d", "d' dy", "tS ch", "ts ts", "n n", "J ny", "z z", "Z j", "dz z", "dZ j", "h h", "h\\ h", "C hy",
         "p p", "p' py", "p\\ f", "p\\' f", "b b", "b' by", "m m", "m' my", "j y", "4 r", "4' ry", "w w", "N\\ N", "- -",
-        "Sil sil"});
+        "Sil sil", "cl cl", "br br", "Asp br", "pau sil", "sp sil", "? sil"});
     return map;
 }
 
@@ -34,13 +34,15 @@ const StringMap<std::string>& english() {
     static const auto map = pairs({"{ ae", "@ ah", "@r er", "@U ow", "aI ay", "aU aw", "b b", "bh b", "d d", "D dh", "dh d",
         "dZ jh", "e eh", "eI ey", "f f", "g g", "gh g", "h hh", "I ih", "i: iy", "j y", "k k", "kh k", "l l", "l0 l", "m m",
         "n n", "N ng", "O: ao", "OI oy", "p p", "ph p", "Q aa", "r r", "s s", "S sh", "t t", "T th", "th t", "tS ch", "U uh",
-        "u: uw", "v v", "V ah", "w w", "z z", "Z zh", "- -", "Sil sil"});
+        "u: uw", "v v", "V ah", "w w", "z z", "Z zh", "- -", "Sil sil",
+        "4 d", "? sil", "br br", "Asp br", "cl sil", "i iy", "u uw", "O ao"});
     return map;
 }
 
 const StringMap<std::vector<std::string>>& english_split() {
     static const StringMap<std::vector<std::string>> map = {
         {"I@", {"ih", "r"}}, {"O@", {"ao", "r"}}, {"Q@", {"aa", "r"}}, {"U@", {"uh", "r"}}, {"e@", {"eh", "r"}},
+        {"@l", {"ah", "l"}},
     };
     return map;
 }
@@ -52,7 +54,8 @@ const StringMap<std::string>& chinese() {
                             "ow oy p py r ry s sh t th ts ty uh uw v w wo z zh 7 @N @U @_n @` AN AU UN aI a_n ei iN i\\ i_n i` "
                             "k_h p_h s\\ s` t_h ts\\ ts\\_h ts_h ts` ts`_h x y_n z` -", ' ', true))
             m[std::string(p)] = std::string(p);
-        for (auto& [k, v] : pairs({"y y|CH", "a a|CH", "i i|CH", "u u|CH", "o o|CH", "Sil sil"})) m[k] = v;
+        for (auto& [k, v] : pairs({"y y|CH", "a a|CH", "i i|CH", "u u|CH", "o o|CH", "Sil sil", "br br",
+            "ph p_h", "th t_h", "kh k_h", "tsh ts_h", "ts\\h ts\\_h", "ts`h ts`_h", "r\\` @`", ":n n", ":\\i i", "@ ah"})) m[k] = v;
         return m;
     }();
     return map;
