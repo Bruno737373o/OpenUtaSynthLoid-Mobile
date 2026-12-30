@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using OpenUtau.Core.Render;
@@ -155,30 +157,108 @@ namespace OpenUtau.Core.SynthV {
         }
 
         internal static List<string> ListVocalModes(SynthVSinger singer) {
-            var modes = new List<string>();
-            if (!IsAbiV3Available) return modes;
-            lock (NativeLock) {
-                try {
-                    if (SetDurationDirectory(GetDurationDirectory()) != 0) return modes;
-                    foreach (string revision in GetRevisionDirectories(singer)) {
-                        IntPtr ptr = ListVocalModesNative(revision);
-                        if (ptr == IntPtr.Zero) continue;
-                        try {
-                            string? json = Marshal.PtrToStringUTF8(ptr);
-                            if (string.IsNullOrWhiteSpace(json)) continue;
-                            var parsed = JsonConvert.DeserializeObject<List<string>>(json);
-                            if (parsed != null && parsed.Count > 0) {
-                                return parsed.Where(m => !string.IsNullOrWhiteSpace(m)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                            }
-                        } finally {
-                            FreeString(ptr);
-                        }
-                    }
-                } catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) {
-                    // Non-fatal: fall back to manifest styles.
+            if (!IsAbiV3Available) return [];
+            foreach (string revision in GetRevisionDirectories(singer)) {
+                var cache = GetStyleCacheStamp(revision);
+                if (cache != null && ReadStyleCache(cache) is { Count: > 0 } cached) return cached;
+                lock (NativeLock) {
+                    // 等待原生队列期间，其他轨道可能已经完成同一个声库的元数据读取。
+                    cache = GetStyleCacheStamp(revision);
+                    if (cache != null && ReadStyleCache(cache) is { Count: > 0 } ready) return ready;
+                    var modes = ReadNativeVocalModes(revision);
+                    if (modes.Count == 0) continue;
+                    if (cache != null && cache == GetStyleCacheStamp(revision)) WriteStyleCache(cache, modes);
+                    return modes;
                 }
             }
-            return modes;
+            return [];
+        }
+
+        /// <summary>从完整原生配置读取音色名称，避免在选择歌手时准备推理模型。</summary>
+        private static List<string> ReadNativeVocalModes(string revision) {
+            try {
+                if (ApiVersion() >= 4) {
+                    IntPtr description = DescribeVoiceNative(revision);
+                    if (description != IntPtr.Zero) {
+                        try {
+                            var json = JObject.Parse(Marshal.PtrToStringUTF8(description)!);
+                            if (json["styles"] is JArray styles) {
+                                var names = NormalizeModes(styles.Values<string>());
+                                if (names.Count > 0) return names;
+                            }
+                        } finally {
+                            FreeString(description);
+                        }
+                    }
+                }
+            } catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or JsonException) {
+                // 兼容只公开 ABI v3 音色接口的旧引擎。
+            }
+            try {
+                if (SetDurationDirectory(GetDurationDirectory()) != 0) return [];
+                IntPtr ptr = ListVocalModesNative(revision);
+                if (ptr == IntPtr.Zero) return [];
+                try {
+                    var parsed = JsonConvert.DeserializeObject<List<string>>(Marshal.PtrToStringUTF8(ptr)!);
+                    return NormalizeModes(parsed ?? []);
+                } finally {
+                    FreeString(ptr);
+                }
+            } catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or JsonException) {
+                return [];
+            }
+        }
+
+        private static List<string> NormalizeModes(IEnumerable<string?> modes) =>
+            [.. modes.Where(mode => !string.IsNullOrWhiteSpace(mode)).Select(mode => mode!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)];
+
+        private sealed record StyleCacheStamp(string Path, string Fingerprint);
+
+        /// <summary>按修订目录及源文件大小和修改时间缓存音色清单；声库文件保持原样。</summary>
+        private static StyleCacheStamp? GetStyleCacheStamp(string revision) {
+            try {
+                string fullPath = Path.GetFullPath(revision);
+                string cacheRoot = PathManager.Inst.CachePath;
+                if (string.IsNullOrWhiteSpace(cacheRoot)) return null;
+                string pathHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fullPath)));
+                var fingerprint = new StringBuilder().Append("styles-v1:").Append(ApiVersion()).Append('\0');
+                foreach (string file in Directory.EnumerateFiles(fullPath, "*", SearchOption.AllDirectories)
+                    .OrderBy(path => path, StringComparer.Ordinal)) {
+                    var info = new FileInfo(file);
+                    fingerprint.Append(Path.GetRelativePath(fullPath, file)).Append('\0')
+                        .Append(info.Length).Append('\0').Append(info.LastWriteTimeUtc.Ticks).Append('\0');
+                }
+                string stamp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint.ToString())));
+                return new StyleCacheStamp(Path.Combine(cacheRoot, "RynthVXStyles", pathHash + ".json"), stamp);
+            } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+                return null;
+            }
+        }
+
+        private static List<string>? ReadStyleCache(StyleCacheStamp cache) {
+            try {
+                if (!File.Exists(cache.Path)) return null;
+                var json = JObject.Parse(File.ReadAllText(cache.Path));
+                if ((string?)json["stamp"] != cache.Fingerprint || json["styles"] is not JArray styles) return null;
+                return NormalizeModes(styles.Values<string>());
+            } catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) {
+                return null;
+            }
+        }
+
+        private static void WriteStyleCache(StyleCacheStamp cache, List<string> modes) {
+            string temporary = cache.Path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                Directory.CreateDirectory(Path.GetDirectoryName(cache.Path)!);
+                var json = new JObject { ["stamp"] = cache.Fingerprint, ["styles"] = new JArray(modes) };
+                File.WriteAllText(temporary, json.ToString(Formatting.None));
+                File.Move(temporary, cache.Path, overwrite: true);
+            } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+                // 缓存失败不影响原始声库的装载。
+            } finally {
+                try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
         }
 
         // 通过兼容的原生引擎读取资源包自带的元数据，不根据文件夹名称推测语言。
@@ -369,15 +449,15 @@ namespace OpenUtau.Core.SynthV {
             startSeconds = 0;
             error = "RynthVX native engine is unavailable";
             if (!IsAvailable) return false;
-            lock (NativeLock) {
-                try {
+            try {
+                string request = IsAbiV3Available
+                    ? BuildEnvelope(phrase, singer).ToString(Formatting.None)
+                    : BuildScore(phrase, singer.DefaultLanguage, singer.SupportedLanguages).ToString(Formatting.None);
+                lock (NativeLock) {
                     if (SetDurationDirectory(GetDurationDirectory()) != 0) {
                         error = Marshal.PtrToStringUTF8(LastError()) ?? error;
                         return false;
                     }
-                    string request = IsAbiV3Available
-                        ? BuildEnvelope(phrase, singer).ToString(Formatting.None)
-                        : BuildScore(phrase, singer.DefaultLanguage, singer.SupportedLanguages).ToString(Formatting.None);
                     foreach (string revision in GetRevisionDirectories(singer)) {
                         IntPtr result = RenderNative(revision, request, singer.DefaultLanguage, out nuint length, out rate, out startSeconds);
                         if (result == IntPtr.Zero) {
@@ -398,21 +478,21 @@ namespace OpenUtau.Core.SynthV {
                             Free(result, length);
                         }
                     }
-                } catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException
-                    or BadImageFormatException or IOException or UnauthorizedAccessException) {
-                    error = exception.Message;
                 }
-                return false;
+            } catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException
+                or BadImageFormatException or IOException or UnauthorizedAccessException) {
+                error = exception.Message;
             }
+            return false;
         }
 
         internal static bool TryPredictPitch(RenderPhrase phrase, SynthVSinger singer, out RenderPitchResult pitch) {
             pitch = new RenderPitchResult { ticks = Array.Empty<float>(), tones = Array.Empty<float>() };
             if (!IsAbiV3Available) return false;
-            lock (NativeLock) {
-                try {
+            try {
+                string request = BuildEnvelope(phrase, singer).ToString(Formatting.None);
+                lock (NativeLock) {
                     if (SetDurationDirectory(GetDurationDirectory()) != 0) return false;
-                    string request = BuildEnvelope(phrase, singer).ToString(Formatting.None);
                     foreach (string revision in GetRevisionDirectories(singer)) {
                         IntPtr result = PredictPitchNative(revision, request, singer.DefaultLanguage,
                             out nuint length, out double frameSeconds, out double startSeconds);
@@ -439,12 +519,12 @@ namespace OpenUtau.Core.SynthV {
                             Free(result, length);
                         }
                     }
-                } catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException
-                    or BadImageFormatException or IOException or UnauthorizedAccessException) {
-                    Log.Warning(exception, "RynthVX: pitch prediction unavailable for {Id}", singer.Id);
                 }
-                return false;
+            } catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException
+                or BadImageFormatException or IOException or UnauthorizedAccessException) {
+                Log.Warning(exception, "RynthVX: pitch prediction unavailable for {Id}", singer.Id);
             }
+            return false;
         }
 
         internal static bool TryRenderR2Std(RenderPhrase phrase, SynthVSinger singer, out float[] samples,
@@ -464,9 +544,9 @@ namespace OpenUtau.Core.SynthV {
                 error = $"SynthV 1 Standard container not found: {containerName}";
                 return false;
             }
-            lock (NativeLock) {
-                try {
-                    string request = BuildEnvelope(phrase, singer).ToString(Formatting.None);
+            try {
+                string request = BuildEnvelope(phrase, singer).ToString(Formatting.None);
+                lock (NativeLock) {
                     IntPtr result = RenderR2StdNative(bankNofsPath, clfDir, f0DnniPath, request,
                         out nuint length, out rate, out startSeconds);
                     if (result == IntPtr.Zero) {
@@ -485,11 +565,11 @@ namespace OpenUtau.Core.SynthV {
                     } finally {
                         Free(result, length);
                     }
-                } catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException
-                    or BadImageFormatException or IOException or UnauthorizedAccessException) {
-                    error = exception.Message;
-                    return false;
                 }
+            } catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException
+                or BadImageFormatException or IOException or UnauthorizedAccessException) {
+                error = exception.Message;
+                return false;
             }
         }
     }

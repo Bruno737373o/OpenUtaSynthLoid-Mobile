@@ -98,6 +98,9 @@ namespace OpenUtau.Core.SynthV {
         private byte[]? avatarData;
         private string? avatarPath;
         private string? portraitPath;
+        private readonly object loadLock = new();
+        private sealed record ManifestStamp(string Path, long Length, DateTime Modified);
+        private ManifestStamp? metadataStamp;
 
         // Handle lifetime: lazily created by SynthVRenderer, freed in FreeMemory().
         internal IntPtr NativeHandle { get; set; } = IntPtr.Zero;
@@ -109,102 +112,90 @@ namespace OpenUtau.Core.SynthV {
         public SynthVSinger(string voiceDir) {
             this.voiceDir = voiceDir;
             found = true;
-            LoadMetadata();
-        }
-
-        private void LoadMetadata() {
-            string manifestPath = Path.Combine(voiceDir, "voice.json");
-            string openSvPath = Path.Combine(voiceDir, "opensv-voice.json");
-            string? nofsPath = SynthVLayoutBridge.FindPrimaryNofs(voiceDir);
-
             try {
-                if (!File.Exists(manifestPath) && !File.Exists(openSvPath)
-                    && (!string.IsNullOrEmpty(nofsPath)
-                        || File.Exists(Path.Combine(voiceDir, "config.json"))
-                        || SynthVLayoutBridge.HasVersionedSv2Subdir(voiceDir))) {
-                    SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
-                }
-
-                if (File.Exists(manifestPath)) {
-                    voice = JsonConvert.DeserializeObject<SynthVVoice>(File.ReadAllText(manifestPath, Encoding.UTF8));
-                } else if (File.Exists(openSvPath)) {
-                    voice = JsonConvert.DeserializeObject<SynthVVoice>(File.ReadAllText(openSvPath, Encoding.UTF8));
-                } else if (!string.IsNullOrEmpty(nofsPath) && File.Exists(nofsPath)) {
-                    voice = LoadFromNofs(nofsPath);
-                }
-
-                if (voice != null && string.Equals(voice.Format, "sfpk", StringComparison.OrdinalIgnoreCase)
-                    && !File.Exists(openSvPath)) {
-                    SynthVLayoutBridge.EnsureFlatLayout(voiceDir, voice);
-                }
-
-                if (voice != null) {
-                    NormalizeVocalModes(voice);
-                    if (string.IsNullOrWhiteSpace(voice.Name) || voice.Name == "Unknown") {
-                        voice.Name = Path.GetFileName(voiceDir);
-                    }
-                    bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
-                }
-                TryLoadAvatar();
+                ReadMetadata();
             } catch (Exception e) {
                 Log.Warning(e, "SynthVSinger: failed to preload metadata for {VoiceDir}", voiceDir);
             }
         }
 
+        /// <summary>优先读取现有清单，只有缺少清单时才递归查找原始容器。</summary>
+        private void ReadMetadata() {
+            string openSvPath = Path.Combine(voiceDir, "opensv-voice.json");
+            ManifestStamp? stamp = GetManifestStamp();
+            string? nofsPath = null;
+            if (stamp == null) {
+                nofsPath = SynthVLayoutBridge.FindPrimaryNofs(voiceDir);
+                if (!string.IsNullOrEmpty(nofsPath)
+                    || File.Exists(Path.Combine(voiceDir, "config.json"))
+                    || SynthVLayoutBridge.HasVersionedSv2Subdir(voiceDir)) {
+                    SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
+                    stamp = GetManifestStamp();
+                }
+            }
+
+            if (stamp != null) {
+                voice = JsonConvert.DeserializeObject<SynthVVoice>(File.ReadAllText(stamp.Path, Encoding.UTF8));
+            } else if (!string.IsNullOrEmpty(nofsPath) && File.Exists(nofsPath)) {
+                voice = LoadFromNofs(nofsPath);
+            }
+
+            if (voice != null && string.Equals(voice.Format, "sfpk", StringComparison.OrdinalIgnoreCase)
+                && !File.Exists(openSvPath)) {
+                SynthVLayoutBridge.EnsureFlatLayout(voiceDir, voice);
+            }
+
+            if (voice != null) {
+                NormalizeVocalModes(voice);
+                if (string.IsNullOrWhiteSpace(voice.Name) || voice.Name == "Unknown") {
+                    voice.Name = Path.GetFileName(voiceDir);
+                }
+                bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
+            }
+            LoadImages();
+            // 首次装载时重新检查读取前的清单时间戳。
+            metadataStamp = stamp;
+        }
+
+        private ManifestStamp? GetManifestStamp() {
+            foreach (string name in new[] { "voice.json", "opensv-voice.json" }) {
+                var file = new FileInfo(Path.Combine(voiceDir, name));
+                if (file.Exists) return new ManifestStamp(file.FullName, file.Length, file.LastWriteTimeUtc);
+            }
+            return null;
+        }
+
         // ── lifecycle ─────────────────────────────────────────────────────────
 
         public override void EnsureLoaded() {
-            if (loaded) return;
-            Reload();
+            lock (loadLock) {
+                if (!loaded) Load(refreshMetadata: false);
+            }
         }
 
         public override void Reload() {
+            lock (loadLock) Load(refreshMetadata: true);
+        }
+
+        private void Load(bool refreshMetadata) {
             errors.Clear();
-            voice = null;
-            bankFormat = SynthVBankFormat.Unknown;
-            avatarData = null;
-            avatarPath = null;
-            portraitPath = null;
             loaded = false;
 
-            string manifestPath = Path.Combine(voiceDir, "voice.json");
-            string openSvPath = Path.Combine(voiceDir, "opensv-voice.json");
-            string? nofsPath = SynthVLayoutBridge.FindPrimaryNofs(voiceDir);
-
             try {
-                if (!File.Exists(manifestPath) && !File.Exists(openSvPath)
-                    && (!string.IsNullOrEmpty(nofsPath)
-                        || File.Exists(Path.Combine(voiceDir, "config.json"))
-                        || SynthVLayoutBridge.HasVersionedSv2Subdir(voiceDir))) {
-                    SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
+                if (refreshMetadata || voice == null || metadataStamp == null || metadataStamp != GetManifestStamp()) {
+                    voice = null;
+                    bankFormat = SynthVBankFormat.Unknown;
+                    avatarData = null;
+                    avatarPath = null;
+                    portraitPath = null;
+                    metadataStamp = null;
+                    ReadMetadata();
                 }
-
-                if (File.Exists(manifestPath)) {
-                    string json = File.ReadAllText(manifestPath, Encoding.UTF8);
-                    voice = JsonConvert.DeserializeObject<SynthVVoice>(json);
-                } else if (File.Exists(openSvPath)) {
-                    string json = File.ReadAllText(openSvPath, Encoding.UTF8);
-                    voice = JsonConvert.DeserializeObject<SynthVVoice>(json);
-                } else if (!string.IsNullOrEmpty(nofsPath) && File.Exists(nofsPath)) {
-                    voice = LoadFromNofs(nofsPath);
-                }
-
-                if (voice != null && string.Equals(voice.Format, "sfpk", StringComparison.OrdinalIgnoreCase)
-                    && !File.Exists(openSvPath)) {
-                    SynthVLayoutBridge.EnsureFlatLayout(voiceDir, voice);
-                }
-
                 if (voice == null) {
                     errors.Add($"No valid SynthV manifest (voice.json, opensv-voice.json, or voice.nofs) found in {voiceDir}");
                     return;
                 }
 
-                NormalizeVocalModes(voice);
-                if (string.IsNullOrWhiteSpace(voice.Name) || voice.Name == "Unknown") {
-                    voice.Name = Path.GetFileName(voiceDir);
-                }
-
-                bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
                 if (bankFormat is SynthVBankFormat.SynthV2ResourceArchive or SynthVBankFormat.SynthV1Lite
                     && (voice.NativeStylesPending || voice.Styles == null || voice.Styles.Count == 0)
                     && RynthVNative.IsAvailable) {
@@ -216,8 +207,6 @@ namespace OpenUtau.Core.SynthV {
                 }
                 ValidateFormat(voiceDir, voice, bankFormat);
 
-                TryLoadAvatar();
-                TryLoadPortrait();
                 loaded = true;
             } catch (Exception e) {
                 Log.Error(e, "SynthVSinger: failed to load {VoiceDir}", voiceDir);
@@ -288,8 +277,7 @@ namespace OpenUtau.Core.SynthV {
                 case SynthVBankFormat.SynthVFlat: {
                     bool hasDoc = File.Exists(Path.Combine(dir, "opensv-voice.json"));
                     bool hasModels = Directory.Exists(Path.Combine(dir, "models"));
-                    bool hasNofs = !string.IsNullOrEmpty(SynthVLayoutBridge.FindPrimaryNofs(dir));
-                    if (!hasDoc && !hasModels && !hasNofs) {
+                    if (!hasDoc && !hasModels && string.IsNullOrEmpty(SynthVLayoutBridge.FindPrimaryNofs(dir))) {
                         errors.Add("SynthV Flat voicebank is missing opensv-voice.json, models/, and .nofs container");
                     }
                     break;
@@ -432,23 +420,17 @@ namespace OpenUtau.Core.SynthV {
             };
         }
 
-        private void TryLoadAvatar() {
+        private void LoadImages() {
             var files = ImageFiles();
             foreach (string candidate in SynthVImageFiles.AvatarFileNames) {
                 if (!files.TryGetValue(candidate, out string? path)) continue;
                 avatarPath = path;
-                return;
+                break;
             }
-        }
-
-        private void TryLoadPortrait() {
-            var files = ImageFiles();
             foreach (string candidate in SynthVImageFiles.PortraitFileNames) {
                 if (!files.TryGetValue(candidate, out string? path)) continue;
-                if (File.Exists(path)) {
-                    portraitPath = path;
-                    return;
-                }
+                portraitPath = path;
+                break;
             }
         }
 

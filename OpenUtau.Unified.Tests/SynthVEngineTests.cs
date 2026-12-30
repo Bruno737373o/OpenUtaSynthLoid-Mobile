@@ -613,6 +613,23 @@ public sealed class SynthVEngineTests {
             Assert.Equal("japanese", singer.DefaultLanguage);
             Assert.Equal(SynthVBankFormat.SynthV2ModelFiles, singer.BankFormat);
             Assert.Equal(typeof(SynthVJaPhonemizer).FullName, singer.DefaultPhonemizer);
+
+            var preloaded = singer.Voice;
+            singer.EnsureLoaded();
+            Assert.True(singer.Loaded);
+            Assert.Same(preloaded, singer.Voice);
+
+            using var updated = new SynthVSinger(voiceDir);
+            string manifestPath = Path.Combine(voiceDir, "voice.json");
+            var manifest = JObject.Parse(File.ReadAllText(manifestPath));
+            manifest["name"] = "Updated Mai SV2 metadata";
+            File.WriteAllText(manifestPath, manifest.ToString());
+            updated.EnsureLoaded();
+            Assert.Equal("Updated Mai SV2 metadata", updated.Name);
+            manifest["name"] = "Reloaded Mai SV2 metadata";
+            File.WriteAllText(manifestPath, manifest.ToString());
+            updated.Reload();
+            Assert.Equal("Reloaded Mai SV2 metadata", updated.Name);
         } finally {
             TestFixtures.SafeDelete(temp);
         }

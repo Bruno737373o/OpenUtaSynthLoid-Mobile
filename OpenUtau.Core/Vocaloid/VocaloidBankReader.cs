@@ -83,29 +83,30 @@ namespace OpenUtau.Core.Vocaloid {
 
             var seen = new HashSet<string>(
                 OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            var index = new ScanIndex();
 
             // 用户也可以直接将声库目录设为搜索根目录，无需额外的父目录。
-            if (HasRootBankMarker(rootDir) && TryInspect(rootDir, results, seen)) {
+            if (HasRootBankMarker(rootDir, index) && TryInspect(rootDir, results, seen, index)) {
                 return results;
             }
 
             // 支持多层解包目录；发现完整声库后不重复扫描其内部资源目录。
-            ScanChildren(rootDir, results, seen, 6);
+            ScanChildren(rootDir, results, seen, 6, index);
             return results;
         }
 
         private static void ScanChildren(string directory, List<VocaloidBankInfo> results,
-            HashSet<string> seen, int depth) {
+            HashSet<string> seen, int depth, ScanIndex index) {
             if (depth == 0) return;
-            foreach (string child in SafeEnumDirs(directory)) {
-                if (IsSharedModelsFolder(child) || TryInspect(child, results, seen)) continue;
-                ScanChildren(child, results, seen, depth - 1);
+            foreach (string child in index.Directories(directory)) {
+                if (IsSharedModelsFolder(child) || TryInspect(child, results, seen, index)) continue;
+                ScanChildren(child, results, seen, depth - 1, index);
             }
         }
 
-        private static bool HasRootBankMarker(string directory) {
+        private static bool HasRootBankMarker(string directory, ScanIndex index) {
             try {
-                return Directory.EnumerateFiles(directory).Any(path => {
+                return index.Files(directory).Any(path => {
                     string extension = Path.GetExtension(path);
                     string name = Path.GetFileName(path);
                     return V4Extensions.Contains(extension) || V6Extensions.Contains(extension) || V7Extensions.Contains(extension)
@@ -136,15 +137,15 @@ namespace OpenUtau.Core.Vocaloid {
             var list = new List<VocaloidBankInfo>();
             var seen = new HashSet<string>(
                 OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            TryInspect(dir, list, seen);
+            TryInspect(dir, list, seen, new ScanIndex());
             return list.FirstOrDefault();
         }
 
-        private static bool TryInspect(string dir, List<VocaloidBankInfo> results, HashSet<string> seen) {
+        private static bool TryInspect(string dir, List<VocaloidBankInfo> results, HashSet<string> seen, ScanIndex index) {
             try {
                 if (!Directory.Exists(dir)) return false;
 
-                var rootFiles = Directory.EnumerateFiles(dir).ToList();
+                var rootFiles = index.Files(dir);
                 if (File.Exists(Path.Combine(dir, "v6.yaml"))) {
                     string fullDirectory = Path.GetFullPath(dir);
                     if (seen.Add(fullDirectory)) results.Add(ReadTrainV6Metadata(fullDirectory));
@@ -162,7 +163,7 @@ namespace OpenUtau.Core.Vocaloid {
 
                 // Collect files up to 3 levels deep (e.g. VoiceDB/*.ddb, VoiceDB/sub/*.wav, models/*.onnx)
                 var allFiles = new List<string>(rootFiles);
-                CollectFilesBounded(dir, allFiles, maxDepth: 3);
+                CollectFilesBounded(dir, allFiles, maxDepth: 3, index);
 
                 // If a nested subdirectory owns a .vmanifest (e.g. VOCALOID7/VoiceBank/Example/bank.vmanifest),
                 // let ScanDirectory descend to that exact bank directory rather than claiming the parent folder.
@@ -499,15 +500,37 @@ namespace OpenUtau.Core.Vocaloid {
             return false;
         }
 
-        private static void CollectFilesBounded(string dir, List<string> acc, int maxDepth) {
+        private static void CollectFilesBounded(string dir, List<string> acc, int maxDepth, ScanIndex? index = null) {
             if (maxDepth <= 0) return;
-            foreach (var child in SafeEnumDirs(dir)) {
+            foreach (var child in index?.Directories(dir) ?? SafeEnumDirs(dir)) {
                 try {
-                    acc.AddRange(Directory.EnumerateFiles(child));
+                    acc.AddRange(index?.Files(child) ?? Directory.EnumerateFiles(child));
                 } catch { /* ignore inaccessible subdirs */ }
                 if (maxDepth > 1) {
-                    CollectFilesBounded(child, acc, maxDepth - 1);
+                    CollectFilesBounded(child, acc, maxDepth - 1, index);
                 }
+            }
+        }
+
+        /// <summary>同一次目录扫描复用文件列表，避免每个父目录重复访问子目录的存储。</summary>
+        private sealed class ScanIndex {
+            private readonly Dictionary<string, string[]> files = new(
+                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            private readonly Dictionary<string, string[]> directories = new(
+                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+            public string[] Files(string path) {
+                if (!files.TryGetValue(path, out var entries)) {
+                    files[path] = entries = Directory.GetFiles(path);
+                }
+                return entries;
+            }
+
+            public string[] Directories(string path) {
+                if (!directories.TryGetValue(path, out var entries)) {
+                    directories[path] = entries = [.. SafeEnumDirs(path)];
+                }
+                return entries;
             }
         }
 
