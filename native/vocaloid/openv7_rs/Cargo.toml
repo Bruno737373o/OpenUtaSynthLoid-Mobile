@@ -1,0 +1,16 @@
+[package]
+name = "openv7_rs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency Rust OpenV7 synthesis core (from Freeloid) with C ABI for OpenUtaSynthLoid-Mobile"
+
+[lib]
+name = "openv7_rs"
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = 2
+lto = false
+codegen-units = 4
+strip = false

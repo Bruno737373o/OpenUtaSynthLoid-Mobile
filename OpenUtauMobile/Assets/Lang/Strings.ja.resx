@@ -620,7 +620,7 @@
     <value>リストから削除</value>
   </data>
   <data name="Home.Brand.Name" xml:space="preserve">
-    <value>OpenUtau Mobile</value>
+    <value>OpenUtaSynthLoid Mobile</value>
   </data>
   <data name="Home.Recovery.Message" xml:space="preserve">
     <value>前回の異常終了から復旧可能なプロジェクト：</value>
@@ -1112,7 +1112,7 @@
     <value>使用した外部ライブラリと貢献者</value>
   </data>
   <data name="About.Contribute" xml:space="preserve">
-    <value>OpenUtau Mobile をより良くする</value>
+    <value>OpenUtaSynthLoid Mobile をより良くする</value>
   </data>
   <data name="About.Contribute.Desc" xml:space="preserve">
     <value>バグ報告 | 機能提案 | コード貢献</value>
@@ -1130,7 +1130,7 @@
     <value>リンクを開けませんでした</value>
   </data>
   <data name="ErrorDialog.Title" xml:space="preserve">
-    <value>OpenUtau Mobile 実行時エラー</value>
+    <value>OpenUtaSynthLoid Mobile 実行時エラー</value>
   </data>
   <data name="ErrorDialog.UnknownError" xml:space="preserve">
     <value>不明なエラー</value>
@@ -1519,7 +1519,7 @@
     <value>ようこそ</value>
   </data>
   <data name="SetupWizard.Step0.Desc" xml:space="preserve">
-    <value>OpenUtau Mobile は、UTAU、DiffSinger、Vogen など複数のエンジンに対応したクロスプラットフォームの歌声合成エディタです。基本設定を行い、すぐに創作を始めましょう。</value>
+    <value>OpenUtaSynthLoid Mobile は、UTAU、DiffSinger、Vogen など複数のエンジンに対応したクロスプラットフォームの歌声合成エディタです。基本設定を行い、すぐに創作を始めましょう。</value>
   </data>
   <data name="SetupWizard.Step0.Skip" xml:space="preserve">
     <value>スキップ</value>
@@ -1573,7 +1573,7 @@
     <value>セットアップ完了</value>
   </data>
   <data name="SetupWizard.Step3.Desc" xml:space="preserve">
-    <value>OpenUtau Mobile を使い始める準備ができました！</value>
+    <value>OpenUtaSynthLoid Mobile を使い始める準備ができました！</value>
   </data>
   <data name="SetupWizard.Finish" xml:space="preserve">
     <value>完了</value>
@@ -2228,7 +2228,7 @@
     <value>表情グラフ「{0}」を実行できません：{1}</value>
   </data>
   <data name="RendererSettings.Warning.HifiSampler" xml:space="preserve">
-    <value>警告：これは OpenUtau Mobile 内蔵の HIFISAMPLER 実装です。公式実装を使用するには、CLASSIC → hifisampler への切り替えを推奨します。</value>
+    <value>警告：これは OpenUtaSynthLoid Mobile 内蔵の HIFISAMPLER 実装です。公式実装を使用するには、CLASSIC → hifisampler への切り替えを推奨します。</value>
   </data>
   <data name="RendererSettings.Warning.WorldlineR2" xml:space="preserve">
     <value>警告：Worldline-R2 は開発未完了のまま廃止されました。使用は推奨しません。</value>
@@ -2285,7 +2285,7 @@
     <value>プラグイン「{0}」を信頼しますか？</value>
   </data>
   <data name="PluginManager.TrustMessage" xml:space="preserve">
-    <value>プラグインは本アプリと同じ権限を持ちます。悪意のあるプラグインは、個人情報の読み取りや漏えい、ファイルの変更や削除、その他の有害な操作を行う可能性があります。&#10;&#10;OpenUtau Mobile の開発者はプラグインの動作に責任を負いません。信頼できる提供元のプラグインのみをインストールしてください。</value>
+    <value>プラグインは本アプリと同じ権限を持ちます。悪意のあるプラグインは、個人情報の読み取りや漏えい、ファイルの変更や削除、その他の有害な操作を行う可能性があります。&#10;&#10;OpenUtaSynthLoid Mobile の開発者はプラグインの動作に責任を負いません。信頼できる提供元のプラグインのみをインストールしてください。</value>
   </data>
   <data name="PluginManager.Continue" xml:space="preserve">
     <value>続行</value>

@@ -7,7 +7,7 @@ using OpenUtau.Core.SynthV;
 using OpenUtau.Core.Ustx;
 
 namespace OpenUtau.Core.Vocaloid {
-    public sealed class VocaloidSinger : USinger {
+    public sealed class VocaloidSinger : USinger, IDisposable {
         private static readonly List<USubbank> EmptySubbanks = new();
         private readonly List<string> errors = new();
         private byte[]? avatarData;
@@ -27,7 +27,14 @@ namespace OpenUtau.Core.Vocaloid {
         public override IList<string> Errors => errors;
         public override IList<USubbank> Subbanks => EmptySubbanks;
         public override string Avatar => avatarPath;
-        public override byte[] AvatarData => avatarData;
+        public override byte[] AvatarData {
+            get {
+                if (avatarData == null && !string.IsNullOrEmpty(avatarPath)) {
+                    try { avatarData = File.ReadAllBytes(avatarPath); } catch { /* non-fatal */ }
+                }
+                return avatarData;
+            }
+        }
         public override string Portrait => portraitPath;
         public override float PortraitOpacity => 1f;
         public override string DefaultPhonemizer => typeof(VocaloidPhonemizer).FullName!;
@@ -43,7 +50,11 @@ namespace OpenUtau.Core.Vocaloid {
         public VocaloidSinger(VocaloidBankInfo bankInfo) {
             BankInfo = bankInfo ?? throw new ArgumentNullException(nameof(bankInfo));
             found = Directory.Exists(bankInfo.Directory);
-            Reload();
+            if (found) {
+                LoadBankInfo();
+            } else {
+                Reload();
+            }
         }
 
         // Vocaloid voicebanks do not use UTAU oto.ini; return dummy oto so host renders every note.
@@ -58,6 +69,7 @@ namespace OpenUtau.Core.Vocaloid {
         }
 
         public override void Reload() {
+            FreeMemory();
             errors.Clear();
             avatarData = null;
             avatarPath = null;
@@ -73,16 +85,28 @@ namespace OpenUtau.Core.Vocaloid {
             if (VocaloidBankReader.InspectBankDirectory(BankInfo.Directory) is { } refreshed) {
                 BankInfo = refreshed;
             }
+            LoadBankInfo();
+        }
 
+        private void LoadBankInfo() {
+            if (BankInfo.TrainV6Diagnostic is { } diagnostic) errors.Add(diagnostic);
+            if (BankInfo.RequiresVocaloidRuntime) {
+                errors.Add(BankInfo.Family == VocaloidBankFamily.Vocaloid7
+                    ? "VOCALOID7 original models require VOCALOID7.vtmg (install into Singers/models/vocaloid7/) or a compatible runtime."
+                    : "VOCALOID6 original models are present; a compatible licensed Android runtime is required for synthesis.");
+            }
             TryLoadImages();
             found = true;
             loaded = true;
         }
-
         public override byte[] LoadPortrait() {
             return string.IsNullOrEmpty(portraitPath) || !File.Exists(portraitPath)
                 ? null
                 : File.ReadAllBytes(portraitPath);
+        }
+
+        public void Dispose() {
+            FreeMemory();
         }
 
         public override void FreeMemory() {
@@ -96,7 +120,34 @@ namespace OpenUtau.Core.Vocaloid {
         }
 
         private string BuildOtherInfo() {
-            string engineLabel = BankInfo.Family == VocaloidBankFamily.Vocaloid6 ? "VOCALOID6 (AI/ONNX)" : "VOCALOID4 (Concatenative)";
+            if (BankInfo.RequiresVocaloidRuntime) {
+                if (BankInfo.Family == VocaloidBankFamily.Vocaloid7) {
+                    return "Engine: VOCALOID7\nVoice types: " + string.Join(", ", BankInfo.Speakers)
+                        + "\nSynthesis: Voicebank metadata imported; compatible Android inference engine unavailable (requires VOCALOID7.vtmg or compatible runtime).";
+                }
+                return "Engine: VOCALOID6\nVoice models: " + string.Join(", ", BankInfo.Speakers)
+                    + "\nSynthesis: Compatible licensed runtime unavailable.";
+            }
+            if (BankInfo.IsOpenV6Ready) {
+                return "Engine: VOCALOID6 / OpenV6\nVoice models: " + string.Join(", ", BankInfo.Speakers)
+                    + "\nSynthesis: Native OpenV6 neural engine ready";
+            }
+            if (BankInfo.IsTrainV6Package) {
+                return "Engine: VOCALOID6 / OpenV6 (experimental)\nLanguage: " + BankInfo.Language
+                    + "\nSynthesis: " + (BankInfo.TrainV6Diagnostic ?? "Original model files found; native inference is experimental.");
+            }
+            if (BankInfo.Family == VocaloidBankFamily.Vocaloid7) {
+                string status = BankInfo.IsOpenV7Ready
+                    ? "Native OpenV7 (Freeloid) neural engine ready"
+                    : BankInfo.HasReadableDaisyDb
+                        ? "Native DSE7/Daisy DDB/DDI engine ready"
+                        : BankInfo.HasOpenWavs
+                            ? "Original open WAV samples only"
+                            : "Voicebank metadata imported; compatible Android inference engine unavailable.";
+                return "Engine: VOCALOID7\nVoice types: " + string.Join(", ", BankInfo.Speakers)
+                    + "\nSynthesis: " + status;
+            }
+            string engineLabel = BankInfo.Family == VocaloidBankFamily.Vocaloid6 ? "VOCALOID6" : "VOCALOID4";
             var lines = new List<string> {
                 $"Engine: {engineLabel}",
                 $"Language: {BankInfo.Language}",
@@ -107,30 +158,32 @@ namespace OpenUtau.Core.Vocaloid {
             if (BankInfo.Speakers.Count > 0) {
                 lines.Add($"Speakers: {string.Join(", ", BankInfo.Speakers)}");
             }
-            lines.Add(BankInfo.LikelyProtected
-                ? "Assets: Proprietary container detected (requires open WAV/ONNX models for clean-room mobile synthesis)"
-                : (BankInfo.HasOpenOnnx ? "Assets: Open ONNX/WAV ready" : "Assets: Open WAV ready"));
+            lines.Add(BankInfo.HasReadableDaisyDb
+                ? "Synthesis: Native Daisy DDB/DDI engine ready"
+                : BankInfo.HasOpenWavs
+                    ? "Synthesis: Original open WAV samples only"
+                    : "Synthesis: Voice model inference unavailable");
+            if (BankInfo.HasOpenOnnx) {
+                lines.Add("Assets: ONNX models detected");
+            }
+            if (BankInfo.LikelyProtected) {
+                lines.Add("Assets: Proprietary container detected");
+            }
             return string.Join("\n", lines);
         }
 
         private void TryLoadImages() {
             var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try {
-                foreach (string path in Directory.EnumerateFiles(BankInfo.Directory)) {
-                    string name = Path.GetFileName(path);
-                    if (!string.IsNullOrEmpty(name)) files[name] = path;
-                }
+                CollectImageCandidates(BankInfo.Directory, files, maxDepth: 3);
             } catch {
                 return;
             }
 
-            foreach (string candidate in SynthVImageFiles.AvatarFileNames.Concat(new[] { "avatar.png", "avatar.jpg", "avatar.bmp" })) {
+            foreach (string candidate in SynthVImageFiles.AvatarFileNames.Concat(new[] { "avatar.png", "avatar.jpg", "avatar.bmp", "setup.bmp", "icon.ico" })) {
                 if (!files.TryGetValue(candidate, out string? path)) continue;
-                try {
-                    avatarData = File.ReadAllBytes(path);
-                    avatarPath = path;
-                    break;
-                } catch { /* non-fatal */ }
+                avatarPath = path;
+                break;
             }
 
             foreach (string candidate in SynthVImageFiles.PortraitFileNames) {
@@ -139,6 +192,19 @@ namespace OpenUtau.Core.Vocaloid {
                     portraitPath = path;
                     break;
                 }
+            }
+        }
+
+        private static void CollectImageCandidates(string dir, Dictionary<string, string> files, int maxDepth) {
+            foreach (string path in Directory.EnumerateFiles(dir)) {
+                string name = Path.GetFileName(path);
+                if (!string.IsNullOrEmpty(name) && !files.ContainsKey(name)) files[name] = path;
+            }
+            if (maxDepth <= 0) return;
+            foreach (string subDir in Directory.EnumerateDirectories(dir)) {
+                try {
+                    CollectImageCandidates(subDir, files, maxDepth - 1);
+                } catch { /* ignore inaccessible subdirs */ }
             }
         }
     }

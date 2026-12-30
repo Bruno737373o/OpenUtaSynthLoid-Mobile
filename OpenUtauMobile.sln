@@ -33,6 +33,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OpenUtauMobile.DesktopUI", 
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OpenUtauMobile.Plugin.Abstractions", "OpenUtauMobile.Plugin.Abstractions\OpenUtauMobile.Plugin.Abstractions.csproj", "{CCE36B7B-66C7-4C10-A819-CB23490885B5}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "OpenUtau.Unified.Tests", "OpenUtau.Unified.Tests\OpenUtau.Unified.Tests.csproj", "{8F3B4D91-2A7E-4C19-9D84-41E72E5B1C9A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -103,6 +105,10 @@ Global
 		{CCE36B7B-66C7-4C10-A819-CB23490885B5}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{CCE36B7B-66C7-4C10-A819-CB23490885B5}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{CCE36B7B-66C7-4C10-A819-CB23490885B5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8F3B4D91-2A7E-4C19-9D84-41E72E5B1C9A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8F3B4D91-2A7E-4C19-9D84-41E72E5B1C9A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8F3B4D91-2A7E-4C19-9D84-41E72E5B1C9A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8F3B4D91-2A7E-4C19-9D84-41E72E5B1C9A}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

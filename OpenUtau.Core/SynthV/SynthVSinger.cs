@@ -10,7 +10,7 @@ using Serilog;
 
 namespace OpenUtau.Core.SynthV {
 
-    public class SynthVSinger : USinger {
+    public class SynthVSinger : USinger, IDisposable {
         // ── identity ──────────────────────────────────────────────────────────
 
         public override string Id            => voiceDir;
@@ -23,7 +23,14 @@ namespace OpenUtau.Core.SynthV {
         public override string OtherInfo     => BuildOtherInfo();
         public override IList<string> Errors => errors;
         public override string Avatar        => avatarPath;
-        public override byte[] AvatarData    => avatarData;
+        public override byte[] AvatarData {
+            get {
+                if (avatarData == null && !string.IsNullOrEmpty(avatarPath)) {
+                    try { avatarData = File.ReadAllBytes(avatarPath); } catch { /* non-fatal */ }
+                }
+                return avatarData;
+            }
+        }
         public override string Portrait      => portraitPath;
         public override float PortraitOpacity => 1f;
 
@@ -75,6 +82,10 @@ namespace OpenUtau.Core.SynthV {
                     "japanese" => typeof(SynthVJaPhonemizer).FullName!,
                     "mandarin" => typeof(SynthVZhPhonemizer).FullName!,
                     "english" => typeof(SynthVEnPhonemizer).FullName!,
+                    "cantonese" => typeof(SynthVYuePhonemizer).FullName!,
+                    "spanish" => typeof(SynthVEsPhonemizer).FullName!,
+                    "korean" => typeof(SynthVKoPhonemizer).FullName!,
+                    "portuguese" => typeof(SynthVPtPhonemizer).FullName!,
                     _ => typeof(SynthVAutoPhonemizer).FullName!,
                 };
             }
@@ -87,6 +98,9 @@ namespace OpenUtau.Core.SynthV {
         private byte[]? avatarData;
         private string? avatarPath;
         private string? portraitPath;
+        private readonly object loadLock = new();
+        private sealed record ManifestStamp(string Path, long Length, DateTime Modified);
+        private ManifestStamp? metadataStamp;
 
         // Handle lifetime: lazily created by SynthVRenderer, freed in FreeMemory().
         internal IntPtr NativeHandle { get; set; } = IntPtr.Zero;
@@ -98,105 +112,110 @@ namespace OpenUtau.Core.SynthV {
         public SynthVSinger(string voiceDir) {
             this.voiceDir = voiceDir;
             found = true;
-            LoadMetadata();
-        }
-
-        private void LoadMetadata() {
-            string manifestPath = Path.Combine(voiceDir, "voice.json");
-            string openSvPath = Path.Combine(voiceDir, "opensv-voice.json");
-            string? nofsPath = SynthVLayoutBridge.FindPrimaryNofs(voiceDir);
-
             try {
-                if (!File.Exists(manifestPath) && !File.Exists(openSvPath)
-                    && (!string.IsNullOrEmpty(nofsPath) || File.Exists(Path.Combine(voiceDir, "config.json")))) {
-                    SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
-                }
-
-                if (File.Exists(manifestPath)) {
-                    voice = JsonConvert.DeserializeObject<SynthVVoice>(File.ReadAllText(manifestPath, Encoding.UTF8));
-                } else if (File.Exists(openSvPath)) {
-                    voice = JsonConvert.DeserializeObject<SynthVVoice>(File.ReadAllText(openSvPath, Encoding.UTF8));
-                } else if (!string.IsNullOrEmpty(nofsPath) && File.Exists(nofsPath)) {
-                    voice = LoadFromNofs(nofsPath);
-                }
-
-                if (voice != null && string.Equals(voice.Format, "sfpk", StringComparison.OrdinalIgnoreCase)
-                    && !File.Exists(openSvPath)) {
-                    SynthVLayoutBridge.EnsureFlatLayout(voiceDir, voice);
-                }
-
-                if (voice != null) {
-                    if (string.IsNullOrWhiteSpace(voice.Name) || voice.Name == "Unknown") {
-                        voice.Name = Path.GetFileName(voiceDir);
-                    }
-                    bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
-                }
-                TryLoadAvatar();
+                ReadMetadata();
             } catch (Exception e) {
                 Log.Warning(e, "SynthVSinger: failed to preload metadata for {VoiceDir}", voiceDir);
             }
         }
 
+        /// <summary>优先读取现有清单，只有缺少清单时才递归查找原始容器。</summary>
+        private void ReadMetadata() {
+            string openSvPath = Path.Combine(voiceDir, "opensv-voice.json");
+            ManifestStamp? stamp = GetManifestStamp();
+            string? nofsPath = null;
+            if (stamp == null) {
+                nofsPath = SynthVLayoutBridge.FindPrimaryNofs(voiceDir);
+                if (!string.IsNullOrEmpty(nofsPath)
+                    || File.Exists(Path.Combine(voiceDir, "config.json"))
+                    || SynthVLayoutBridge.HasVersionedSv2Subdir(voiceDir)) {
+                    SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
+                    stamp = GetManifestStamp();
+                }
+            }
+
+            if (stamp != null) {
+                voice = JsonConvert.DeserializeObject<SynthVVoice>(File.ReadAllText(stamp.Path, Encoding.UTF8));
+            } else if (!string.IsNullOrEmpty(nofsPath) && File.Exists(nofsPath)) {
+                voice = LoadFromNofs(nofsPath);
+            }
+
+            if (voice != null && string.Equals(voice.Format, "sfpk", StringComparison.OrdinalIgnoreCase)
+                && !File.Exists(openSvPath)) {
+                SynthVLayoutBridge.EnsureFlatLayout(voiceDir, voice);
+            }
+
+            if (voice != null) {
+                NormalizeVocalModes(voice);
+                if (string.IsNullOrWhiteSpace(voice.Name) || voice.Name == "Unknown") {
+                    voice.Name = Path.GetFileName(voiceDir);
+                }
+                bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
+            }
+            LoadImages();
+            // 首次装载时重新检查读取前的清单时间戳。
+            metadataStamp = stamp;
+        }
+
+        private ManifestStamp? GetManifestStamp() {
+            foreach (string name in new[] { "voice.json", "opensv-voice.json" }) {
+                var file = new FileInfo(Path.Combine(voiceDir, name));
+                if (file.Exists) return new ManifestStamp(file.FullName, file.Length, file.LastWriteTimeUtc);
+            }
+            return null;
+        }
+
         // ── lifecycle ─────────────────────────────────────────────────────────
 
         public override void EnsureLoaded() {
-            if (loaded) return;
-            Reload();
+            lock (loadLock) {
+                if (!loaded) Load(refreshMetadata: false);
+            }
         }
 
         public override void Reload() {
+            lock (loadLock) Load(refreshMetadata: true);
+        }
+
+        private void Load(bool refreshMetadata) {
             errors.Clear();
-            voice = null;
-            bankFormat = SynthVBankFormat.Unknown;
-            avatarData = null;
-            avatarPath = null;
-            portraitPath = null;
             loaded = false;
 
-            string manifestPath = Path.Combine(voiceDir, "voice.json");
-            string openSvPath = Path.Combine(voiceDir, "opensv-voice.json");
-            string? nofsPath = SynthVLayoutBridge.FindPrimaryNofs(voiceDir);
-
             try {
-                if (!File.Exists(manifestPath) && !File.Exists(openSvPath)
-                    && (!string.IsNullOrEmpty(nofsPath) || File.Exists(Path.Combine(voiceDir, "config.json")))) {
-                    SynthVLayoutBridge.MaterializeUnpackedDirectory(voiceDir);
+                if (refreshMetadata || voice == null || metadataStamp == null || metadataStamp != GetManifestStamp()) {
+                    voice = null;
+                    bankFormat = SynthVBankFormat.Unknown;
+                    avatarData = null;
+                    avatarPath = null;
+                    portraitPath = null;
+                    metadataStamp = null;
+                    ReadMetadata();
                 }
-
-                if (File.Exists(manifestPath)) {
-                    string json = File.ReadAllText(manifestPath, Encoding.UTF8);
-                    voice = JsonConvert.DeserializeObject<SynthVVoice>(json);
-                } else if (File.Exists(openSvPath)) {
-                    string json = File.ReadAllText(openSvPath, Encoding.UTF8);
-                    voice = JsonConvert.DeserializeObject<SynthVVoice>(json);
-                } else if (!string.IsNullOrEmpty(nofsPath) && File.Exists(nofsPath)) {
-                    voice = LoadFromNofs(nofsPath);
-                }
-
-                if (voice != null && string.Equals(voice.Format, "sfpk", StringComparison.OrdinalIgnoreCase)
-                    && !File.Exists(openSvPath)) {
-                    SynthVLayoutBridge.EnsureFlatLayout(voiceDir, voice);
-                }
-
                 if (voice == null) {
                     errors.Add($"No valid SynthV manifest (voice.json, opensv-voice.json, or voice.nofs) found in {voiceDir}");
                     return;
                 }
 
-                if (string.IsNullOrWhiteSpace(voice.Name) || voice.Name == "Unknown") {
-                    voice.Name = Path.GetFileName(voiceDir);
+                if (bankFormat is SynthVBankFormat.SynthV2ResourceArchive or SynthVBankFormat.SynthV1Lite
+                    && (voice.NativeStylesPending || voice.Styles == null || voice.Styles.Count == 0)
+                    && RynthVNative.IsAvailable) {
+                    var embeddedModes = RynthVNative.ListVocalModes(this);
+                    if (embeddedModes.Count > 0) {
+                        voice.Styles = embeddedModes.Select(name => new SynthVStyle { Name = name }).ToList();
+                        voice.NativeStylesPending = false;
+                    }
                 }
-
-                bankFormat = SynthVLayoutBridge.DetectFormat(voiceDir, voice);
                 ValidateFormat(voiceDir, voice, bankFormat);
 
-                TryLoadAvatar();
-                TryLoadPortrait();
                 loaded = true;
             } catch (Exception e) {
                 Log.Error(e, "SynthVSinger: failed to load {VoiceDir}", voiceDir);
                 errors.Add(e.Message);
             }
+        }
+
+        public void Dispose() {
+            FreeMemory();
         }
 
         public override void FreeMemory() {
@@ -246,7 +265,9 @@ namespace OpenUtau.Core.SynthV {
 
         private void ValidateFormat(string dir, SynthVVoice manifest, SynthVBankFormat format) {
             switch (format) {
-                case SynthVBankFormat.SynthV1Container: {
+                case SynthVBankFormat.SynthV1Container:
+                case SynthVBankFormat.SynthV1Standard:
+                case SynthVBankFormat.SynthV1Lite: {
                     string containerFile = !string.IsNullOrWhiteSpace(manifest.Container) ? manifest.Container! : "voice.nofs";
                     if (!File.Exists(Path.Combine(dir, containerFile))) {
                         errors.Add($"SynthV 1 container not found: {containerFile}");
@@ -256,8 +277,7 @@ namespace OpenUtau.Core.SynthV {
                 case SynthVBankFormat.SynthVFlat: {
                     bool hasDoc = File.Exists(Path.Combine(dir, "opensv-voice.json"));
                     bool hasModels = Directory.Exists(Path.Combine(dir, "models"));
-                    bool hasNofs = !string.IsNullOrEmpty(SynthVLayoutBridge.FindPrimaryNofs(dir));
-                    if (!hasDoc && !hasModels && !hasNofs) {
+                    if (!hasDoc && !hasModels && string.IsNullOrEmpty(SynthVLayoutBridge.FindPrimaryNofs(dir))) {
                         errors.Add("SynthV Flat voicebank is missing opensv-voice.json, models/, and .nofs container");
                     }
                     break;
@@ -277,6 +297,21 @@ namespace OpenUtau.Core.SynthV {
                     }
                     break;
                 }
+                case SynthVBankFormat.SynthV2ResourceArchive: {
+                    if (manifest.ResourceModels == null || manifest.ResourceModels.Count == 0) {
+                        errors.Add("SynthV 2 resource package has no DNNI models");
+                    } else {
+                        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)) + Path.DirectorySeparatorChar;
+                        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                        foreach (string relative in manifest.ResourceModels) {
+                            string path = Path.GetFullPath(Path.Combine(dir, relative));
+                            if (!path.StartsWith(root, comparison) || !File.Exists(path)) {
+                                errors.Add($"SynthV 2 resource model missing: {Path.GetFileName(relative)}");
+                            }
+                        }
+                    }
+                    break;
+                }
                 default:
                     errors.Add("Unrecognized SynthV voicebank layout");
                     break;
@@ -286,9 +321,12 @@ namespace OpenUtau.Core.SynthV {
         private string BuildOtherInfo() {
             string formatLabel = bankFormat switch {
                 SynthVBankFormat.SynthV1Container => "Synthesizer V (SV1 / NOFS)",
+                SynthVBankFormat.SynthV1Standard => "Synthesizer V 1 Standard (R2Std / LLSM)",
+                SynthVBankFormat.SynthV1Lite => "Synthesizer V 1 AI Lite (NOFS / LLSM)",
                 SynthVBankFormat.SynthVFlat => "Synthesizer V Flat (SFPK / OpenSV)",
                 SynthVBankFormat.SynthV2ModelFiles => "Synthesizer V 2 (Model Manifest)",
                 SynthVBankFormat.SynthV2Document => "Synthesizer V 2 (OpenSV Document)",
+                SynthVBankFormat.SynthV2ResourceArchive => "Synthesizer V 2 (DNNI v3 resources)",
                 _ => "Synthesizer V",
             };
             var parts = new List<string> { $"Format: {formatLabel}", $"Language: {DefaultLanguage}" };
@@ -304,48 +342,95 @@ namespace OpenUtau.Core.SynthV {
                     parts.Add($"Vocal Modes: {string.Join(", ", visibleStyles)}");
                 }
             }
-            if (SynthVLayoutBridge.AreRequiredModelsAvailable(voiceDir, voice, out var missingRoles)) {
-                parts.Add("Engine: OpenSV+ Neural Ready");
+            if (bankFormat == SynthVBankFormat.SynthV2ResourceArchive) {
+                var versions = voice?.ResourceModels?.Select(path => path.Split('/')[0]).Distinct(StringComparer.Ordinal);
+                if (versions != null) parts.Add($"Imported model versions: {string.Join(", ", versions)}");
+                parts.Add(RynthVNative.IsAvailable
+                    ? "Engine: RynthVX DNNI v3. Requires a compatible shared duration model."
+                    : "Engine: DNNI v3 inference unavailable on this device.");
+                return string.Join("\n", parts);
+            }
+            if (bankFormat == SynthVBankFormat.SynthV1Lite) {
+                parts.Add(RynthVNative.IsAvailable
+                    ? "Engine: RynthVX SV1 AI Lite (LLSM) Ready."
+                    : "Engine: RynthVX SV1 AI Lite inference unavailable on this device.");
+                return string.Join("\n", parts);
+            }
+            if (bankFormat == SynthVBankFormat.SynthV1Standard) {
+                parts.Add(RynthVNative.IsAvailable && RynthVNative.HasR2StdResources(out _, out _)
+                    ? "Engine: RynthVX R2 Standard (LLSM) Ready."
+                    : "Engine: RynthVX R2 Standard requires shared clf-data and f0.dnni resources.");
+                return string.Join("\n", parts);
+            }
+            if (SynthVLayoutBridge.AreRequiredModelsAvailable(voiceDir, voice, out var missingRoles, out bool usesReplacementVocoder)) {
+                string vocoderId = string.IsNullOrWhiteSpace(voice?.Vocoder) ? string.Empty : $" ({voice.Vocoder})";
+                parts.Add(usesReplacementVocoder
+                    ? $"Engine: OpenSV+ Neural unavailable. Install the matching original vocoder{vocoderId}."
+                    : "Engine: OpenSV+ Neural Ready");
             } else {
-                parts.Add($"Engine: Embedded Singing Fallback (missing shared .dnni: {string.Join(", ", missingRoles)})");
+                if (usesReplacementVocoder && !missingRoles.Contains("vocoder")) missingRoles.Add("vocoder");
+                var missingModels = missingRoles.Select(role => {
+                    string? id = role switch {
+                        "duration" => voice?.Duration,
+                        "acoustic" => voice?.Acoustic,
+                        "vocoder" => voice?.Vocoder,
+                        "f0" => voice?.F0,
+                        _ => null,
+                    };
+                    return string.IsNullOrWhiteSpace(id) ? role : $"{role} ({id})";
+                });
+                parts.Add($"Engine: OpenSV+ Neural unavailable (missing model: {string.Join(", ", missingModels)}). Install the matching shared model bundle for neural rendering.");
             }
             return string.Join("\n", parts);
         }
 
+        private static void NormalizeVocalModes(SynthVVoice manifest) {
+            if (manifest.Styles == null) manifest.Styles = new List<SynthVStyle>();
+            if (manifest.Styles.Count > 0 || manifest.VocalModes == null || manifest.VocalModes.Count == 0) return;
+            foreach (var item in manifest.VocalModes) {
+                if (item.Type == Newtonsoft.Json.Linq.JTokenType.String && (string?)item is { Length: > 0 } name) {
+                    manifest.Styles.Add(new SynthVStyle { Name = name });
+                } else if (item is Newtonsoft.Json.Linq.JObject obj && (string?)obj["name"] is { Length: > 0 } objName) {
+                    manifest.Styles.Add(new SynthVStyle {
+                        Name = objName,
+                        Data = (string?)obj["data"] ?? string.Empty,
+                    });
+                }
+            }
+        }
+
         public static string NormalizeLanguage(string? language) {
             string norm = (language ?? string.Empty).Trim().ToLowerInvariant();
+            foreach (string suffix in new[] { "-xsampa", "-arpabet", "-romaji" }) {
+                if (norm.EndsWith(suffix, StringComparison.Ordinal)) {
+                    norm = norm[..^suffix.Length];
+                    break;
+                }
+            }
             return norm switch {
                 "ja" or "jp" or "jpn" or "japanese" => "japanese",
                 "en" or "eng" or "english" => "english",
                 "zh" or "zh-cn" or "cmn" or "mandarin" or "chinese" => "mandarin",
-                "yue" or "cantonese" => "cantonese",
+                "yue" or "zh-hk" or "cantonese" => "cantonese",
                 "es" or "spa" or "spanish" => "spanish",
                 "ko" or "kor" or "korean" => "korean",
-                "pt" or "pt-br" or "portuguese" => "spanish",
+                "pt" or "pt-br" or "por" or "portuguese" or "portuguese-brazil"
+                    or "portuguese-brazil-xsampa" or "portuguese-xsampa" => "portuguese",
                 _ => string.IsNullOrEmpty(norm) ? "english" : norm,
             };
         }
 
-        private void TryLoadAvatar() {
+        private void LoadImages() {
             var files = ImageFiles();
             foreach (string candidate in SynthVImageFiles.AvatarFileNames) {
                 if (!files.TryGetValue(candidate, out string? path)) continue;
-                try {
-                    avatarData = File.ReadAllBytes(path);
-                    avatarPath = path;
-                    return;
-                } catch { /* non-fatal */ }
+                avatarPath = path;
+                break;
             }
-        }
-
-        private void TryLoadPortrait() {
-            var files = ImageFiles();
             foreach (string candidate in SynthVImageFiles.PortraitFileNames) {
                 if (!files.TryGetValue(candidate, out string? path)) continue;
-                if (File.Exists(path)) {
-                    portraitPath = path;
-                    return;
-                }
+                portraitPath = path;
+                break;
             }
         }
 

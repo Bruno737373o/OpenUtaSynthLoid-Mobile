@@ -1,0 +1,2123 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 5ffb95e..35faa95 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2,6 +2,22 @@
+ # It is not intended for manual editing.
+ version = 4
+ 
++[[package]]
++name = "ab_glyph"
++version = "0.2.33"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
++dependencies = [
++ "ab_glyph_rasterizer",
++ "owned_ttf_parser",
++]
++
++[[package]]
++name = "ab_glyph_rasterizer"
++version = "0.1.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
++
+ [[package]]
+ name = "accesskit"
+ version = "0.24.1"
+@@ -232,6 +248,13 @@ dependencies = [
+  "x11rb",
+ ]
+ 
++[[package]]
++name = "arboard_android"
++version = "0.1.0"
++dependencies = [
++ "arboard",
++]
++
+ [[package]]
+ name = "arrayref"
+ version = "0.3.9"
+@@ -2774,6 +2797,15 @@ dependencies = [
+  "pin-project-lite",
+ ]
+ 
++[[package]]
++name = "owned_ttf_parser"
++version = "0.25.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
++dependencies = [
++ "ttf-parser",
++]
++
+ [[package]]
+ name = "parking"
+ version = "2.2.1"
+@@ -3287,6 +3319,13 @@ dependencies = [
+  "windows-sys 0.61.2",
+ ]
+ 
++[[package]]
++name = "rfd_android"
++version = "0.1.0"
++dependencies = [
++ "rfd",
++]
++
+ [[package]]
+ name = "rgb"
+ version = "0.8.53"
+@@ -3430,7 +3469,7 @@ dependencies = [
+ name = "rynthvx"
+ version = "1.3.0"
+ dependencies = [
+- "arboard",
++ "arboard_android",
+  "blake3",
+  "blowfish",
+  "cpal",
+@@ -3440,13 +3479,14 @@ dependencies = [
+  "flate2",
+  "half",
+  "image",
++ "jni",
+  "librnni",
+  "matrixmultiply",
+  "midir",
+  "midly",
+  "num-bigint",
+  "rayon",
+- "rfd",
++ "rfd_android",
+  "rustfft",
+  "semver",
+  "serde",
+@@ -3455,7 +3495,7 @@ dependencies = [
+  "smallvec",
+  "symphonia",
+  "tempfile",
+- "trash",
++ "trash_android",
+  "unicode-normalization",
+  "unicode-script",
+  "unicode-segmentation",
+@@ -3463,6 +3503,7 @@ dependencies = [
+  "wasmi",
+  "wgpu",
+  "whatlang",
++ "winit",
+  "xxhash-rust",
+  "zeroize",
+ ]
+@@ -3488,6 +3529,19 @@ version = "1.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+ 
++[[package]]
++name = "sctk-adwaita"
++version = "0.10.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b6277f0217056f77f1d8f49f2950ac6c278c0d607c45f5ee99328d792ede24ec"
++dependencies = [
++ "ab_glyph",
++ "log",
++ "memmap2",
++ "smithay-client-toolkit 0.19.2",
++ "tiny-skia",
++]
++
+ [[package]]
+ name = "self_cell"
+ version = "1.3.0"
+@@ -4121,6 +4175,19 @@ dependencies = [
+  "windows-core",
+ ]
+ 
++[[package]]
++name = "trash_android"
++version = "0.1.0"
++dependencies = [
++ "trash",
++]
++
++[[package]]
++name = "ttf-parser"
++version = "0.25.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
++
+ [[package]]
+ name = "type-map"
+ version = "0.5.1"
+@@ -5070,6 +5137,7 @@ dependencies = [
+  "raw-window-handle",
+  "redox_syscall 0.4.1",
+  "rustix 0.38.44",
++ "sctk-adwaita",
+  "smithay-client-toolkit 0.19.2",
+  "smol_str",
+  "tracing",
+diff --git a/src/c_bridge.rs b/src/c_bridge.rs
+index b1c8d03..6891f50 100644
+--- a/src/c_bridge.rs
++++ b/src/c_bridge.rs
+@@ -1,18 +1,250 @@
+-use std::collections::HashMap;
++use std::collections::{BTreeMap, HashMap};
+ use std::ffi::{CStr, CString, c_char};
+-use std::path::Path;
+-use std::sync::{Arc, Mutex, OnceLock};
++use std::path::{Path, PathBuf};
++use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
+ 
++use serde::Deserialize;
++
++use crate::model::{Automation, PitchControl, PitchCurve, PitchPoint, QUARTER};
+ use crate::synthesis::{
+-    engine::synthesize,
++    engine::{models::pitch_track, prepare_acoustics, synthesize},
+     install,
+-    score::ExplicitScore,
+-    voice::{PreparedVoice, VoiceInventory},
++    plan::{GlobalBlick, OwnerInput, TempoMapping, TempoPoint, VoiceInput},
++    r2_std::{
++        self, ControlProvider, ControlSample, NativeRenderer, Note as R2Note, Phrase as R2Phrase,
++        PitchMode, Resources as R2Resources, Tempo as R2Tempo,
++    },
++    score::{
++        ExplicitScore, FRAME_SECONDS, PreparedAutomation, PreparedPhrase, PreparedPitchControls,
++        SAMPLE_RATE,
++    },
++    voice::{PreparedVoice, VoiceFamily, VoiceInventory},
+ };
+ 
+ static VOICE_CACHE: OnceLock<Mutex<HashMap<String, Arc<PreparedVoice>>>> = OnceLock::new();
++static R2_STD_CACHE: OnceLock<Mutex<HashMap<String, NativeRenderer>>> = OnceLock::new();
+ static LAST_ERROR: OnceLock<Mutex<CString>> = OnceLock::new();
+ 
++#[derive(Deserialize)]
++struct MobileRenderEnvelope {
++    score: ExplicitScore,
++    #[serde(default)]
++    pitch_midi_5ms: Option<Vec<f32>>,
++    #[serde(default)]
++    pitch_delta_cents_5ms: Option<Vec<f32>>,
++    #[serde(default)]
++    breathiness_5ms: Option<Vec<f32>>,
++    #[serde(default)]
++    gender_5ms: Option<Vec<f32>>,
++    #[serde(default)]
++    tension_5ms: Option<Vec<f32>>,
++    #[serde(default)]
++    voicing_5ms: Option<Vec<f32>>,
++    #[serde(default)]
++    tone_shift_5ms: Option<Vec<f32>>,
++    #[serde(default)]
++    vocal_mode_curves_5ms: Option<BTreeMap<String, Vec<f32>>>,
++}
++
++fn parse_mobile_request(json: &str) -> Result<MobileRenderEnvelope, String> {
++    if let Ok(env) = serde_json::from_str::<MobileRenderEnvelope>(json) {
++        return Ok(env);
++    }
++    let score: ExplicitScore = serde_json::from_str(json)
++        .map_err(|e| format!("failed to parse ExplicitScore JSON: {e}"))?;
++    Ok(MobileRenderEnvelope {
++        score,
++        pitch_midi_5ms: None,
++        pitch_delta_cents_5ms: None,
++        breathiness_5ms: None,
++        gender_5ms: None,
++        tension_5ms: None,
++        voicing_5ms: None,
++        tone_shift_5ms: None,
++        vocal_mode_curves_5ms: None,
++    })
++}
++
++fn seconds_to_blicks(seconds: f64) -> i64 {
++    // 120 BPM => 1 quarter = 0.5 seconds => 1 second = 2 * QUARTER blicks.
++    (seconds * (2.0 * QUARTER as f64)).round() as i64
++}
++
++fn curve_to_automation(start_seconds: f64, values: &[f32]) -> Option<Automation> {
++    if values.is_empty() {
++        return None;
++    }
++    let mut points = Vec::with_capacity(values.len());
++    for (idx, &v) in values.iter().enumerate() {
++        if !v.is_finite() {
++            continue;
++        }
++        let sec = start_seconds + idx as f64 * FRAME_SECONDS;
++        let blick = seconds_to_blicks(sec.max(0.0));
++        if points.last().is_some_and(|&(prev, _)| prev == blick) {
++            points.last_mut().unwrap().1 = f64::from(v);
++        } else {
++            points.push((blick, f64::from(v)));
++        }
++    }
++    if points.is_empty() {
++        return None;
++    }
++    Some(Automation {
++        mode: "linear".into(),
++        points,
++        extra: Default::default(),
++    })
++}
++
++fn build_pitch_controls(start_seconds: f64, values: &[f32]) -> Vec<PitchControl> {
++    let mut controls = Vec::new();
++    let mut segment: Vec<(i64, f64)> = Vec::new();
++    let mut id_counter: u64 = 1;
++    let flush = |seg: &mut Vec<(i64, f64)>, out: &mut Vec<PitchControl>, next_id: &mut u64| {
++        if seg.len() >= 2 {
++            let base_pos = seg[0].0;
++            let base_pitch = seg[0].1;
++            let rel: Vec<(i64, f64)> = seg
++                .iter()
++                .map(|&(p, v)| (p - base_pos, v - base_pitch))
++                .collect();
++            let id = next_id.to_string();
++            *next_id += 1;
++            out.push(PitchControl::Curve(PitchCurve {
++                pos: base_pos,
++                pitch: base_pitch,
++                id,
++                points: rel,
++                extra: Default::default(),
++            }));
++        } else if let Some(&(pos, pitch)) = seg.first() {
++            let id = next_id.to_string();
++            *next_id += 1;
++            out.push(PitchControl::Point(PitchPoint {
++                pos,
++                pitch,
++                id,
++                extra: Default::default(),
++            }));
++        }
++        seg.clear();
++    };
++    for (idx, &v) in values.iter().enumerate() {
++        if !v.is_finite() || !(1.0..=127.0).contains(&v) {
++            flush(&mut segment, &mut controls, &mut id_counter);
++            continue;
++        }
++        let sec = start_seconds + idx as f64 * FRAME_SECONDS;
++        let blick = seconds_to_blicks(sec.max(0.0));
++        if segment.last().is_some_and(|&(prev, _)| prev >= blick) {
++            continue;
++        }
++        segment.push((blick, f64::from(v)));
++    }
++    flush(&mut segment, &mut controls, &mut id_counter);
++    controls
++}
++
++fn attach_mobile_controls(
++    phrase: &mut PreparedPhrase,
++    env: &MobileRenderEnvelope,
++    family: VoiceFamily,
++) -> Result<(), String> {
++    let mut automation = BTreeMap::new();
++    let origin = phrase.start_seconds;
++    if let Some(vals) = env.pitch_delta_cents_5ms.as_deref()
++        && let Some(curve) = curve_to_automation(origin, vals)
++    {
++        automation.insert("pitchDelta".into(), curve);
++    }
++    if let Some(vals) = env.breathiness_5ms.as_deref()
++        && let Some(curve) = curve_to_automation(origin, vals)
++    {
++        automation.insert("breathiness".into(), curve);
++    }
++    if let Some(vals) = env.gender_5ms.as_deref()
++        && let Some(curve) = curve_to_automation(origin, vals)
++    {
++        automation.insert("gender".into(), curve);
++    }
++    if let Some(vals) = env.tension_5ms.as_deref()
++        && let Some(curve) = curve_to_automation(origin, vals)
++    {
++        automation.insert("tension".into(), curve);
++    }
++    if let Some(vals) = env.voicing_5ms.as_deref()
++        && let Some(curve) = curve_to_automation(origin, vals)
++    {
++        automation.insert("voicing".into(), curve);
++    }
++    if let Some(vals) = env.tone_shift_5ms.as_deref()
++        && let Some(curve) = curve_to_automation(origin, vals)
++    {
++        automation.insert("toneShift".into(), curve);
++    }
++    if let Some(mode_curves) = &env.vocal_mode_curves_5ms {
++        for (mode_name, vals) in mode_curves {
++            if let Some(curve) = curve_to_automation(origin, vals) {
++                automation.insert(format!("vocalMode_{mode_name}"), curve);
++            }
++        }
++    }
++
++    let pitch_controls = env
++        .pitch_midi_5ms
++        .as_deref()
++        .map(|vals| build_pitch_controls(origin, vals))
++        .unwrap_or_default();
++
++    if automation.is_empty() && pitch_controls.is_empty() {
++        return Ok(());
++    }
++
++    let owner = OwnerInput {
++        experiments: Default::default(),
++        group_id: String::new(),
++        content_offset: GlobalBlick(0),
++        visible_begin: GlobalBlick(0),
++        visible_end: None,
++        section_bounds: None,
++        pitch_offset: 0,
++        notes: Vec::new(),
++        automation,
++        pitch_controls,
++        system_pitch_delta: None,
++        group_options: Default::default(),
++        voice: VoiceInput {
++            auto_pronunciation_adjustments: false,
++            track_default_is_self: true,
++            model_source_identity: None,
++            database: Default::default(),
++            instance_options: Default::default(),
++            track_default_database: Default::default(),
++            track_default_options: Default::default(),
++            track_options: Default::default(),
++            dictionary: None,
++        },
++        tempo: TempoMapping {
++            origin_seconds: 0.0,
++            points: vec![TempoPoint {
++                position: GlobalBlick(0),
++                bpm: 120.0,
++            }],
++            extensions: Default::default(),
++            event_extensions: Vec::new(),
++        },
++        sample_rate: SAMPLE_RATE,
++        output_options: Default::default(),
++        project_options: Default::default(),
++    };
++
++    phrase.automation = PreparedAutomation::new(&owner);
++    phrase.pitch_controls =
++        PreparedPitchControls::new(&owner, family == VoiceFamily::Sv1).map_err(|e| format!("{e:?}"))?;
++    Ok(())
++}
++
+ fn set_error(msg: impl Into<String>) {
+     let clean = msg.into().replace('\0', " ");
+     let cstr = CString::new(clean).unwrap_or_else(|_| CString::new("unknown error").unwrap());
+@@ -33,7 +265,7 @@ fn load_or_get_voice(bank_dir: &str) -> Result<Arc<PreparedVoice>, String> {
+     let inv = VoiceInventory::load(Path::new(bank_dir)).map_err(|e| format!("{e:?}"))?;
+     let voice = inv.prepare().map_err(|e| format!("{e:?}"))?;
+ 
+-    if let Ok(mut guard) = cache.lock() {
++    if !voice.uses_independent_timing() && let Ok(mut guard) = cache.lock() {
+         guard.insert(bank_dir.to_string(), Arc::clone(&voice));
+     }
+     Ok(voice)
+@@ -41,7 +273,18 @@ fn load_or_get_voice(bank_dir: &str) -> Result<Arc<PreparedVoice>, String> {
+ 
+ #[unsafe(no_mangle)]
+ pub extern "C" fn rvx_abi_version() -> u32 {
+-    1
++    3
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn rvx_set_duration_directory(path: *const c_char) -> i32 {
++    if path.is_null() { set_error("Shared duration directory is null"); return -1; }
++    let result = unsafe { CStr::from_ptr(path) }.to_str().map_err(|e| e.to_string())
++        .and_then(|path| crate::synthesis::duration_models::set_mobile_directory(Path::new(path)));
++    match result {
++        Ok(()) => 0,
++        Err(error) => { set_error(error); -1 }
++    }
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -107,6 +350,19 @@ pub extern "C" fn rvx_render_phrase_json(
+     bank_dir: *const c_char,
+     phrase_json: *const c_char,
+     out_len: *mut usize,
++) -> *mut f32 {
++    rvx_render_phrase_json_v2(bank_dir, phrase_json, std::ptr::null(), out_len,
++        std::ptr::null_mut(), std::ptr::null_mut())
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn rvx_render_phrase_json_v2(
++    bank_dir: *const c_char,
++    phrase_json: *const c_char,
++    language: *const c_char,
++    out_len: *mut usize,
++    out_rate: *mut u32,
++    out_start: *mut f64,
+ ) -> *mut f32 {
+     if bank_dir.is_null() || phrase_json.is_null() || out_len.is_null() {
+         set_error("null argument passed to rvx_render_phrase_json");
+@@ -137,10 +393,10 @@ pub extern "C" fn rvx_render_phrase_json(
+         }
+     };
+ 
+-    let score: ExplicitScore = match serde_json::from_str(json) {
+-        Ok(s) => s,
++    let env = match parse_mobile_request(json) {
++        Ok(e) => e,
+         Err(e) => {
+-            set_error(format!("failed to parse ExplicitScore JSON: {e}"));
++            set_error(e);
+             return std::ptr::null_mut();
+         }
+     };
+@@ -153,15 +409,30 @@ pub extern "C" fn rvx_render_phrase_json(
+         }
+     };
+ 
+-    let phrase = match score.prepare(phone_tree, voice.family, "english") {
++    let default_language = if language.is_null() { "english" } else {
++        match unsafe { CStr::from_ptr(language) }.to_str() {
++            Ok(value) => value,
++            Err(error) => { set_error(error.to_string()); return std::ptr::null_mut(); }
++        }
++    };
++    let mut phrase = match env.score.prepare(phone_tree, voice.family, default_language) {
+         Ok(p) => p,
+         Err(e) => {
+             set_error(format!("failed to prepare phrase: {e:?}"));
+             return std::ptr::null_mut();
+         }
+     };
++    if let Err(e) = attach_mobile_controls(&mut phrase, &env, voice.family) {
++        set_error(format!("failed to attach controls: {e}"));
++        return std::ptr::null_mut();
++    }
+ 
+-    let result = match synthesize(&voice, None, &phrase, |_| Ok(())) {
++    let identity = if voice.family.requires_identity() && !voice.uses_independent_timing() {
++        Some(0)
++    } else {
++        None
++    };
++    let result = match synthesize(&voice, identity, &phrase, |_| Ok(())) {
+         Ok(r) => r,
+         Err(e) => {
+             set_error(format!("synthesis failed: {e:?}"));
+@@ -169,6 +440,10 @@ pub extern "C" fn rvx_render_phrase_json(
+         }
+     };
+ 
++    if result.audio.layout().channels() != 1 {
++        set_error("Expected mono output for a single singer");
++        return std::ptr::null_mut();
++    }
+     let mut samples: Vec<f32> = result.audio.samples().to_vec();
+     let len = samples.len();
+     samples.shrink_to_fit();
+@@ -176,6 +451,8 @@ pub extern "C" fn rvx_render_phrase_json(
+     let ptr = Box::into_raw(boxed) as *mut f32;
+     unsafe {
+         *out_len = len;
++        if !out_rate.is_null() { *out_rate = result.audio.sample_rate(); }
++        if !out_start.is_null() { *out_start = result.audio.start_seconds(); }
+     }
+     ptr
+ }
+@@ -190,3 +467,495 @@ pub extern "C" fn rvx_free_buffer(ptr: *mut f32, len: usize) {
+         drop(Box::from_raw(slice));
+     }
+ }
++
++#[unsafe(no_mangle)]
++pub extern "C" fn rvx_free_string(ptr: *mut c_char) {
++    if ptr.is_null() {
++        return;
++    }
++    unsafe {
++        drop(CString::from_raw(ptr));
++    }
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn rvx_list_vocal_modes_json(bank_dir: *const c_char) -> *mut c_char {
++    if bank_dir.is_null() {
++        set_error("bank_dir is null");
++        return std::ptr::null_mut();
++    }
++    let dir = match unsafe { CStr::from_ptr(bank_dir) }.to_str() {
++        Ok(s) => s,
++        Err(e) => {
++            set_error(format!("invalid UTF-8 bank_dir: {e}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let voice = match load_or_get_voice(dir) {
++        Ok(v) => v,
++        Err(e) => {
++            set_error(e);
++            return std::ptr::null_mut();
++        }
++    };
++    let modes: &[String] = voice.vocal_modes.as_deref().unwrap_or(&[]);
++    let json = match serde_json::to_string(modes) {
++        Ok(s) => s,
++        Err(e) => {
++            set_error(e.to_string());
++            return std::ptr::null_mut();
++        }
++    };
++    match CString::new(json) {
++        Ok(c) => c.into_raw(),
++        Err(e) => {
++            set_error(e.to_string());
++            std::ptr::null_mut()
++        }
++    }
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn rvx_predict_pitch_json(
++    bank_dir: *const c_char,
++    phrase_json: *const c_char,
++    language: *const c_char,
++    out_len: *mut usize,
++    out_frame_seconds: *mut f64,
++    out_start_seconds: *mut f64,
++) -> *mut f32 {
++    if bank_dir.is_null() || phrase_json.is_null() || out_len.is_null() {
++        set_error("null argument passed to rvx_predict_pitch_json");
++        return std::ptr::null_mut();
++    }
++    let dir = match unsafe { CStr::from_ptr(bank_dir) }.to_str() {
++        Ok(s) => s,
++        Err(e) => {
++            set_error(format!("invalid UTF-8 bank_dir: {e}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let json = match unsafe { CStr::from_ptr(phrase_json) }.to_str() {
++        Ok(s) => s,
++        Err(e) => {
++            set_error(format!("invalid UTF-8 phrase_json: {e}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let voice = match load_or_get_voice(dir) {
++        Ok(v) => v,
++        Err(e) => {
++            set_error(e);
++            return std::ptr::null_mut();
++        }
++    };
++    let env = match parse_mobile_request(json) {
++        Ok(e) => e,
++        Err(e) => {
++            set_error(e);
++            return std::ptr::null_mut();
++        }
++    };
++    let phone_tree = match voice.phoneme_model() {
++        Ok(t) => t,
++        Err(e) => {
++            set_error(format!("failed to load phoneme model: {e:?}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let default_language = if language.is_null() {
++        "english"
++    } else {
++        match unsafe { CStr::from_ptr(language) }.to_str() {
++            Ok(v) => v,
++            Err(e) => {
++                set_error(e.to_string());
++                return std::ptr::null_mut();
++            }
++        }
++    };
++    let mut phrase = match env.score.prepare(phone_tree, voice.family, default_language) {
++        Ok(p) => p,
++        Err(e) => {
++            set_error(format!("failed to prepare phrase: {e:?}"));
++            return std::ptr::null_mut();
++        }
++    };
++    if let Err(e) = attach_mobile_controls(&mut phrase, &env, voice.family) {
++        set_error(format!("failed to attach controls: {e}"));
++        return std::ptr::null_mut();
++    }
++    let identity = if voice.family.requires_identity() && !voice.uses_independent_timing() {
++        Some(0)
++    } else {
++        None
++    };
++    let acoustics = match prepare_acoustics(&voice, identity, &phrase, |_| Ok(())) {
++        Ok(a) => a,
++        Err(e) => {
++            set_error(format!("pitch prediction failed: {e:?}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let track = match pitch_track(&voice, &acoustics.prepared.phrase, acoustics.pitch) {
++        Ok(t) => t,
++        Err(e) => {
++            set_error(format!("pitch track build failed: {e:?}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let mut values = track.values.to_vec();
++    let len = values.len();
++    values.shrink_to_fit();
++    let boxed = values.into_boxed_slice();
++    let ptr = Box::into_raw(boxed) as *mut f32;
++    unsafe {
++        *out_len = len;
++        if !out_frame_seconds.is_null() {
++            *out_frame_seconds = track.frame_seconds;
++        }
++        if !out_start_seconds.is_null() {
++            *out_start_seconds = track.start_seconds;
++        }
++    }
++    ptr
++}
++
++struct MobileR2Controls {
++    start_seconds: f64,
++    pitch_midi: Option<Vec<f32>>,
++    pitch_delta: Option<Vec<f32>>,
++    breathiness: Option<Vec<f32>>,
++    gender: Option<Vec<f32>>,
++    tension: Option<Vec<f32>>,
++    voicing: Option<Vec<f32>>,
++    tone_shift: Option<Vec<f32>>,
++}
++
++impl MobileR2Controls {
++    fn sample_curve(origin: f64, curve: Option<&[f32]>, seconds: f64, default: f64) -> f64 {
++        let Some(vals) = curve else {
++            return default;
++        };
++        if vals.is_empty() {
++            return default;
++        }
++        let idx = ((seconds - origin) / FRAME_SECONDS).round() as isize;
++        let clamped = idx.clamp(0, (vals.len() - 1) as isize) as usize;
++        let v = vals[clamped];
++        if v.is_finite() { f64::from(v) } else { default }
++    }
++}
++
++impl ControlProvider for MobileR2Controls {
++    fn pitch_mode(&self) -> PitchMode {
++        PitchMode::SharedAutomatic
++    }
++    fn sample(&self, seconds: f64, _predicted_midi: Option<f64>) -> r2_std::Result<ControlSample> {
++        let midi_pitch = self.pitch_midi.as_deref().and_then(|vals| {
++            if vals.is_empty() {
++                return None;
++            }
++            let idx = ((seconds - self.start_seconds) / FRAME_SECONDS).round() as isize;
++            if idx < 0 || idx >= vals.len() as isize {
++                return None;
++            }
++            let v = vals[idx as usize];
++            (v.is_finite() && (1.0..=127.0).contains(&v)).then_some(f64::from(v))
++        });
++        Ok(ControlSample {
++            midi_pitch,
++            pitch_deviation_semitones: Self::sample_curve(
++                self.start_seconds,
++                self.pitch_delta.as_deref(),
++                seconds,
++                0.0,
++            ) * 0.01,
++            jitter: 1.0,
++            loudness_db: 0.0,
++            tension: Self::sample_curve(self.start_seconds, self.tension.as_deref(), seconds, 0.0)
++                .clamp(-2.0, 2.0),
++            breathiness: Self::sample_curve(
++                self.start_seconds,
++                self.breathiness.as_deref(),
++                seconds,
++                0.0,
++            )
++            .clamp(-2.0, 2.0),
++            voicing: Self::sample_curve(self.start_seconds, self.voicing.as_deref(), seconds, 1.0)
++                .clamp(0.0, 1.0),
++            gender: Self::sample_curve(self.start_seconds, self.gender.as_deref(), seconds, 0.0)
++                .clamp(-2.0, 2.0),
++            tone_shift_cents: Self::sample_curve(
++                self.start_seconds,
++                self.tone_shift.as_deref(),
++                seconds,
++                0.0,
++            )
++            .clamp(-800.0, 800.0),
++        })
++    }
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn rvx_render_r2_std_json(
++    bank_nofs_path: *const c_char,
++    clf_dir: *const c_char,
++    f0_dnni_path: *const c_char,
++    phrase_json: *const c_char,
++    out_len: *mut usize,
++    out_rate: *mut u32,
++    out_start: *mut f64,
++) -> *mut f32 {
++    if bank_nofs_path.is_null() || clf_dir.is_null() || phrase_json.is_null() || out_len.is_null() {
++        set_error("null argument passed to rvx_render_r2_std_json");
++        return std::ptr::null_mut();
++    }
++    let bank_str = match unsafe { CStr::from_ptr(bank_nofs_path) }.to_str() {
++        Ok(s) => s,
++        Err(e) => {
++            set_error(format!("invalid UTF-8 bank_nofs_path: {e}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let clf_str = match unsafe { CStr::from_ptr(clf_dir) }.to_str() {
++        Ok(s) => s,
++        Err(e) => {
++            set_error(format!("invalid UTF-8 clf_dir: {e}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let f0_opt = if f0_dnni_path.is_null() {
++        None
++    } else {
++        match unsafe { CStr::from_ptr(f0_dnni_path) }.to_str() {
++            Ok(s) if !s.is_empty() => Some(PathBuf::from(s)),
++            Ok(_) => None,
++            Err(e) => {
++                set_error(format!("invalid UTF-8 f0_dnni_path: {e}"));
++                return std::ptr::null_mut();
++            }
++        }
++    };
++    let json = match unsafe { CStr::from_ptr(phrase_json) }.to_str() {
++        Ok(s) => s,
++        Err(e) => {
++            set_error(format!("invalid UTF-8 phrase_json: {e}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let env = match parse_mobile_request(json) {
++        Ok(e) => e,
++        Err(e) => {
++            set_error(e);
++            return std::ptr::null_mut();
++        }
++    };
++
++    let cache_key = format!(
++        "{}|{}|{}",
++        bank_str,
++        clf_str,
++        f0_opt.as_ref().map_or("", |p| p.to_str().unwrap_or(""))
++    );
++    let cache = R2_STD_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
++    let mut guard = match cache.lock() {
++        Ok(g) => g,
++        Err(_) => {
++            set_error("R2 STD renderer cache poisoned");
++            return std::ptr::null_mut();
++        }
++    };
++    if !guard.contains_key(&cache_key) {
++        let resources = R2Resources {
++            bank_path: PathBuf::from(bank_str),
++            clf_directory: PathBuf::from(clf_str),
++            shared_f0_path: f0_opt,
++        };
++        match NativeRenderer::open(resources) {
++            Ok(r) => {
++                guard.insert(cache_key.clone(), r);
++            }
++            Err(e) => {
++                set_error(format!("R2 STD open failed: {e}"));
++                return std::ptr::null_mut();
++            }
++        }
++    }
++    let renderer = guard.get_mut(&cache_key).unwrap();
++
++    let mut notes = Vec::new();
++    let mut cursor_sec = env.score.start_seconds.max(0.0);
++    for note in &env.score.notes {
++        cursor_sec += note.leading_gap_seconds.max(0.0);
++        let dur_sec = note.duration_seconds.max(0.01);
++        if note.kind == 1 {
++            cursor_sec += dur_sec;
++            continue;
++        }
++        let onset = seconds_to_blicks(cursor_sec);
++        let dur = seconds_to_blicks(dur_sec).max(1);
++        let phones_str: String = note
++            .phones
++            .iter()
++            .map(|p| p.token.as_str())
++            .collect::<Vec<_>>()
++            .join(" ");
++        let is_ext = note.kind == 2 || phones_str.is_empty();
++        notes.push(R2Note {
++            pitch_seed: 0,
++            pitch_expression: 0.0,
++            pitch_enhancement: 0.0,
++            timing: Vec::new(),
++            local_tick: onset,
++            duration_ticks: dur,
++            midi_pitch: note.pitch.round().clamp(1.0, 127.0) as u8,
++            lyric: if is_ext {
++                "+".into()
++            } else {
++                renderer.default_lyric().into()
++            },
++            pronunciation: if is_ext { None } else { Some(phones_str) },
++        });
++        cursor_sec += dur_sec;
++    }
++    if notes.is_empty() {
++        set_error("R2 STD phrase has no active notes");
++        return std::ptr::null_mut();
++    }
++    let phrase = R2Phrase {
++        improvise: false,
++        group_expression: 0.0,
++        group_enhancement: 0.0,
++        consonants: crate::synthesis::std_phonemes::Consonants {
++            strength: 0.0,
++            duration: 0.0,
++        },
++        notes,
++        tempos: vec![R2Tempo {
++            tick: 0,
++            bpm: 120.0,
++        }],
++        anchor_tick: 0,
++    };
++    let controls = MobileR2Controls {
++        start_seconds: env.score.start_seconds,
++        pitch_midi: env.pitch_midi_5ms,
++        pitch_delta: env.pitch_delta_cents_5ms,
++        breathiness: env.breathiness_5ms,
++        gender: env.gender_5ms,
++        tension: env.tension_5ms,
++        voicing: env.voicing_5ms,
++        tone_shift: env.tone_shift_5ms,
++    };
++    let cancel = AtomicBool::new(false);
++    let rendered = match renderer.render_source_stream(&phrase, &controls, &cancel, &mut |_| Ok(()))
++    {
++        Ok(r) => r,
++        Err(e) => {
++            set_error(format!("R2 STD render failed: {e}"));
++            return std::ptr::null_mut();
++        }
++    };
++    let mut samples = rendered.samples;
++    let len = samples.len();
++    samples.shrink_to_fit();
++    let boxed = samples.into_boxed_slice();
++    let ptr = Box::into_raw(boxed) as *mut f32;
++    unsafe {
++        *out_len = len;
++        if !out_rate.is_null() {
++            *out_rate = rendered.sample_rate;
++        }
++        if !out_start.is_null() {
++            *out_start = rendered.origin_seconds;
++        }
++    }
++    ptr
++}
++
++#[cfg(test)]
++mod sv1_lite_tests {
++    use super::*;
++
++    #[test]
++    fn renders_teto_lite_sv1_ai_nofs_natively() {
++        let Some(svpk_env) = std::env::var_os("RVX_TETO_LITE_SVPK") else {
++            return;
++        };
++        let svpk = PathBuf::from(svpk_env);
++        if !svpk.is_file() {
++            return;
++        }
++        let tmp = tempfile::tempdir().expect("tempdir");
++        let nofs_path = tmp.path().join("voice.nofs");
++        let status = std::process::Command::new("python3")
++            .args([
++                "-c",
++                "import sys,zipfile,io; d=open(sys.argv[1],'rb').read(); p=d.find(b'PK\\x03\\x04'); open(sys.argv[2],'wb').write(zipfile.ZipFile(io.BytesIO(d[p:])).read('voice.nofs'))",
++                svpk.to_str().unwrap(),
++                nofs_path.to_str().unwrap(),
++            ])
++            .status()
++            .expect("python3 extract");
++        assert!(status.success(), "failed to extract voice.nofs from svpk");
++
++        let dir_c = CString::new(tmp.path().to_str().unwrap()).unwrap();
++        let lang_c = CString::new("japanese").unwrap();
++        let score_json = r#"{
++            "start_seconds": 0.0,
++            "visible_begin_seconds": 0.0,
++            "visible_end_seconds": 2.4,
++            "notes": [
++                {"duration_seconds": 0.45, "leading_gap_seconds": 0.0, "pitch": 62.0, "kind": 0, "phones": [{"language":"japanese","token":"k"},{"language":"japanese","token":"a"}]},
++                {"duration_seconds": 0.45, "leading_gap_seconds": 0.0, "pitch": 64.0, "kind": 0, "phones": [{"language":"japanese","token":"s"},{"language":"japanese","token":"a"}]},
++                {"duration_seconds": 0.45, "leading_gap_seconds": 0.0, "pitch": 67.0, "kind": 0, "phones": [{"language":"japanese","token":"n"},{"language":"japanese","token":"e"}]},
++                {"duration_seconds": 0.65, "leading_gap_seconds": 0.0, "pitch": 69.0, "kind": 0, "phones": [{"language":"japanese","token":"t"},{"language":"japanese","token":"e"}]}
++            ]
++        }"#;
++        let score_c = CString::new(score_json).unwrap();
++
++        let mut pitch_len: usize = 0;
++        let mut pitch_frame_sec: f64 = 0.0;
++        let mut pitch_start: f64 = 0.0;
++        let pitch_ptr = rvx_predict_pitch_json(
++            dir_c.as_ptr(),
++            score_c.as_ptr(),
++            lang_c.as_ptr(),
++            &mut pitch_len,
++            &mut pitch_frame_sec,
++            &mut pitch_start,
++        );
++        if pitch_ptr.is_null() {
++            let err = unsafe { CStr::from_ptr(rvx_last_error()) }.to_string_lossy().into_owned();
++            panic!("rvx_predict_pitch_json failed: {err}");
++        }
++        assert!(pitch_len > 50, "expected >50 pitch frames, got {pitch_len}");
++        rvx_free_buffer(pitch_ptr, pitch_len);
++
++        let mut out_len: usize = 0;
++        let mut out_rate: u32 = 0;
++        let mut out_start: f64 = 0.0;
++        let ptr = rvx_render_phrase_json_v2(
++            dir_c.as_ptr(),
++            score_c.as_ptr(),
++            lang_c.as_ptr(),
++            &mut out_len,
++            &mut out_rate,
++            &mut out_start,
++        );
++        if ptr.is_null() {
++            let err = unsafe { CStr::from_ptr(rvx_last_error()) }.to_string_lossy().into_owned();
++            panic!("rvx_render_phrase_json_v2 failed: {err}");
++        }
++        let samples = unsafe { std::slice::from_raw_parts(ptr, out_len) };
++        let rms = (samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>() / samples.len().max(1) as f64).sqrt();
++        let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
++        eprintln!("TETO LITE RENDER OK: samples={out_len} rate={out_rate} start={out_start:.4} rms={rms:.5} peak={peak:.5}");
++        assert!(out_len > 48000, "expected >1s of audio, got {out_len}");
++        assert_eq!(out_rate, 48000);
++        assert!(samples.iter().all(|s| s.is_finite()), "non-finite samples");
++        assert!(rms > 0.01, "expected audible RMS > 0.01, got {rms}");
++        rvx_free_buffer(ptr, out_len);
++    }
++}
+diff --git a/src/synthesis/duration_models.rs b/src/synthesis/duration_models.rs
+index c57c21b..a424b9b 100644
+--- a/src/synthesis/duration_models.rs
++++ b/src/synthesis/duration_models.rs
+@@ -3,10 +3,31 @@ mod files;
+ use std::{
+     fs, io,
+     path::{Path, PathBuf},
++    sync::{OnceLock, RwLock},
+ };
+ 
++static MOBILE_DIRECTORY: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
++
++pub(crate) fn set_mobile_directory(path: &Path) -> Result<(), String> {
++    if !path.is_absolute() || !path.is_dir() {
++        return Err("Shared duration model directory must be an existing absolute directory".into());
++    }
++    let cell = MOBILE_DIRECTORY.get_or_init(|| RwLock::new(None));
++    let mut guard = cell
++        .write()
++        .map_err(|_| "Shared duration model directory lock poisoned".to_string())?;
++    *guard = Some(path.to_path_buf());
++    Ok(())
++}
++
+ /// Folder of shared `.dnni` duration models for voices that ship without one.
+ pub fn directory() -> Result<PathBuf, String> {
++    if let Some(cell) = MOBILE_DIRECTORY.get()
++        && let Ok(guard) = cell.read()
++        && let Some(path) = guard.as_ref()
++    {
++        return Ok(path.clone());
++    }
+     crate::platform::config_directory().map(|root| root.join("models").join("duration"))
+ }
+ 
+diff --git a/src/synthesis/engine/mod.rs b/src/synthesis/engine/mod.rs
+index 811fdf8..8a7e802 100644
+--- a/src/synthesis/engine/mod.rs
++++ b/src/synthesis/engine/mod.rs
+@@ -4,7 +4,7 @@ mod components;
+ mod ensemble;
+ mod ensemble_pitch;
+ pub mod incremental;
+-mod models;
++pub(crate) mod models;
+ mod pitch;
+ mod prepared;
+ mod parallel;
+diff --git a/src/synthesis/engine/models.rs b/src/synthesis/engine/models.rs
+index babe3f4..484d1ac 100644
+--- a/src/synthesis/engine/models.rs
++++ b/src/synthesis/engine/models.rs
+@@ -38,7 +38,7 @@ pub(super) fn dds_timbre(voice: &PreparedVoice) -> Result<Sv1TimbreNetwork<'_>>
+     }
+ }
+ 
+-pub(super) fn pitch_track(
++pub(crate) fn pitch_track(
+     voice: &PreparedVoice,
+     phrase: &PreparedPhrase,
+     prediction: PitchResult,
+diff --git a/src/synthesis/engine/render.rs b/src/synthesis/engine/render.rs
+index d65b9f5..c511fe5 100644
+--- a/src/synthesis/engine/render.rs
++++ b/src/synthesis/engine/render.rs
+@@ -70,25 +70,29 @@ pub(super) fn publish_acoustic(voice:&PreparedVoice,phrase:&PreparedPhrase,acous
+     let started = Instant::now();
+     #[cfg(feature = "synth-profile")]
+     let profile = crate::synthesis::profiling::span("stage.vocoder");
+-    let mut vocoder = VocoderStage::prepare(voice.model("vocoder")?)?;
+     let origin = phrase.start_seconds
+         + acoustic.timbre.first_frame as f64 * crate::synthesis::score::FRAME_SECONDS;
+-    if voice.family==crate::synthesis::voice::VoiceFamily::Sv2 {
+-        vocoder.set_editor_controls(&acoustic.prepared.phrase,origin);
+-        let seeds=crate::synthesis::stages::vocoder::noise_seeds::for_phrase(&acoustic.prepared.phrase,acoustic.timbre.first_frame)?;
+-        vocoder.set_editor_seed_source(seeds.into());
+-    }
+-    if voice.family==crate::synthesis::voice::VoiceFamily::Sv2Compatible {vocoder.set_compatible_dispatch();}
+-    if acoustic.prepared.phrase.experimental_dds_expression
+-        && crate::synthesis::parameters::needs_dds_effects(&acoustic.prepared.phrase)
+-    {
+-        vocoder.set_editor_controls(&acoustic.prepared.phrase,origin);
+-    }
+-    if voice.family==crate::synthesis::voice::VoiceFamily::Sv1 {vocoder.set_native_dds();}
+-    let output = vocoder.render_components(
+-        &acoustic.timbre.acoustics,
+-        acoustic.timbre.controls.as_ref(),
+-    )?;
++    let output = if voice.family == crate::synthesis::voice::VoiceFamily::Sv1 && !voice.has_model("vocoder") {
++        render_sv1_llsm_parametric(&acoustic.timbre.acoustics)?
++    } else {
++        let mut vocoder = VocoderStage::prepare(voice.model("vocoder")?)?;
++        if voice.family==crate::synthesis::voice::VoiceFamily::Sv2 {
++            vocoder.set_editor_controls(&acoustic.prepared.phrase,origin);
++            let seeds=crate::synthesis::stages::vocoder::noise_seeds::for_phrase(&acoustic.prepared.phrase,acoustic.timbre.first_frame)?;
++            vocoder.set_editor_seed_source(seeds.into());
++        }
++        if voice.family==crate::synthesis::voice::VoiceFamily::Sv2Compatible {vocoder.set_compatible_dispatch();}
++        if acoustic.prepared.phrase.experimental_dds_expression
++            && crate::synthesis::parameters::needs_dds_effects(&acoustic.prepared.phrase)
++        {
++            vocoder.set_editor_controls(&acoustic.prepared.phrase,origin);
++        }
++        if voice.family==crate::synthesis::voice::VoiceFamily::Sv1 {vocoder.set_native_dds();}
++        vocoder.render_components(
++            &acoustic.timbre.acoustics,
++            acoustic.timbre.controls.as_ref(),
++        )?
++    };
+     let mut timings = acoustic.timings;
+     timings.vocoder_ms = started.elapsed().as_secs_f64() * 1000.0;
+     #[cfg(feature = "synth-profile")]
+@@ -122,3 +126,90 @@ pub(super) fn publish_acoustic(voice:&PreparedVoice,phrase:&PreparedPhrase,acous
+         },
+     })
+ }
++
++fn render_sv1_llsm_parametric(
++    acoustics: &crate::synthesis::inference::Sequence,
++) -> Result<crate::synthesis::stages::vocoder::VocoderOutput> {
++    use crate::synthesis::{
++        inference::Sequence,
++        r2_std::{AcousticFrame, SourceDecoder, noise_tables::NoiseTables, p3},
++        stages::{sv1_smoothing::Smoother, vocoder::VocoderOutput},
++        voice::VoiceError,
++    };
++    if acoustics.channels != 72 || acoustics.frames == 0 {
++        return Err(VoiceError::new("SV1 LLSM parametric vocoder requires 72-channel LCOD frames"));
++    }
++    let mut padded = acoustics.values.clone();
++    let tail_start = (acoustics.frames - 1) * 72;
++    let last_row = acoustics.values[tail_start..tail_start + 72].to_vec();
++    padded.extend_from_slice(&last_row);
++    padded.extend_from_slice(&last_row);
++    let padded_seq = Sequence::new(acoustics.frames + 2, 72, padded)?;
++    let mut smoother = Smoother::new();
++    let smoothed = smoother.process(&padded_seq, true)?;
++
++    let nyquist = 24000.0_f32;
++    let hop = crate::synthesis::score::FRAME_SECONDS;
++    let decoder = SourceDecoder::from_nyquist(nyquist);
++    let mut rng: u32 = 0x517c_c1b7;
++    let tables = NoiseTables::from_edges([3000.0, 6000.0, 10000.0], &mut rng)
++        .map_err(|e| VoiceError::new(e.to_string()))?;
++    let mut renderer = p3::Renderer::new(hop, &tables)
++        .map_err(|e| VoiceError::new(e.to_string()))?;
++
++    let mut samples = Vec::with_capacity(smoothed.frames * 221 + 2048);
++    for row in smoothed.values.as_chunks::<72>().0 {
++        let mut frame = *row;
++        // Clamp F0 to valid positive range for voiced/unvoiced decoding.
++        if !frame[1].is_finite() || frame[1] <= 0.0 {
++            frame[1] = 200.0;
++        }
++        let decoded = decoder
++            .decode(&AcousticFrame(frame))
++            .map_err(|e| VoiceError::new(e.to_string()))?;
++        let chunk = renderer
++            .feed(decoded, &tables, nyquist, hop)
++            .map_err(|e| VoiceError::new(e.to_string()))?;
++        samples.extend_from_slice(&chunk);
++    }
++    // Flush trailing frames so the last note isn't truncated by P3 lookahead.
++    let mut silence_row = [0.0_f32; 72];
++    silence_row[1] = 200.0;
++    silence_row[2] = 1.0;
++    for s in &mut silence_row[3..67] {
++        *s = -10.0;
++    }
++    for _ in 0..8 {
++        let decoded = decoder
++            .decode(&AcousticFrame(silence_row))
++            .map_err(|e| VoiceError::new(e.to_string()))?;
++        let chunk = renderer
++            .feed(decoded, &tables, nyquist, hop)
++            .map_err(|e| VoiceError::new(e.to_string()))?;
++        samples.extend_from_slice(&chunk);
++    }
++    // Resample P3 LLSM 44100 Hz PCM to engine SAMPLE_RATE (48000 Hz) so pitch & timing match PcmComponents.
++    let target_rate = crate::synthesis::score::SAMPLE_RATE as f64;
++    let src_rate = 44100.0_f64;
++    let resampled = if (target_rate - src_rate).abs() > 1.0 && samples.len() >= 2 {
++        let dst_len = ((samples.len() as f64) * target_rate / src_rate).round().max(1.0) as usize;
++        let ratio = (samples.len() - 1) as f64 / (dst_len.saturating_sub(1).max(1)) as f64;
++        let mut dst = Vec::with_capacity(dst_len);
++        for i in 0..dst_len {
++            let pos = i as f64 * ratio;
++            let lo = (pos as usize).min(samples.len() - 1);
++            let hi = (lo + 1).min(samples.len() - 1);
++            let t = (pos - lo as f64) as f32;
++            dst.push(samples[lo] * (1.0 - t) + samples[hi] * t);
++        }
++        dst
++    } else {
++        samples
++    };
++    let len = resampled.len();
++    Ok(VocoderOutput {
++        primary: Sequence::new(len, 1, resampled)?,
++        secondary: Sequence::zeros(len, 1)?,
++        metadata: Vec::new(),
++    })
++}
+diff --git a/src/synthesis/inference/runtime.rs b/src/synthesis/inference/runtime.rs
+index 33d2d6b..ab541ff 100644
+--- a/src/synthesis/inference/runtime.rs
++++ b/src/synthesis/inference/runtime.rs
+@@ -165,6 +165,18 @@ impl<'a> ModelRuntime<'a> {
+                 }
+                 output
+             }
++            PreparedModule::Bc1dWrapper { .. } => {
++                self.execute(node.children[0], input, flush)?
++            }
++            PreparedModule::Residual => {
++                let main = self.execute(node.children[0], input, flush)?;
++                let skip = self.execute(node.children[1], input, flush)?;
++                if main.frames != skip.frames || main.channels != skip.channels {
++                    return Err(VoiceError::new("Residual block branch shape mismatch"));
++                }
++                let values: Vec<f32> = main.values.iter().zip(&skip.values).map(|(a, b)| a + b).collect();
++                Sequence::new(main.frames, main.channels, values)?
++            }
+             PreparedModule::Embedding(operator) => {
+                 #[cfg(feature = "synth-profile")]
+                 let _profile = crate::synthesis::profiling::span("op.embedding");
+diff --git a/src/synthesis/inference/runtime/shapes.rs b/src/synthesis/inference/runtime/shapes.rs
+index 1b43602..5767c24 100644
+--- a/src/synthesis/inference/runtime/shapes.rs
++++ b/src/synthesis/inference/runtime/shapes.rs
+@@ -27,6 +27,14 @@ impl ModelRuntime<'_> {
+                     None
+                 }
+             }
++            PreparedModule::Bc1dWrapper { input_channels, .. } => Some(*input_channels),
++            PreparedModule::Residual => {
++                if let Some(&child) = node.children.first() {
++                    self.input_channels(child)?
++                } else {
++                    None
++                }
++            }
+             PreparedModule::Sequential => {
+                 let mut result = None;
+                 for &child in &node.children {
+diff --git a/src/synthesis/mod.rs b/src/synthesis/mod.rs
+index a7f80fa..6a9dcd0 100644
+--- a/src/synthesis/mod.rs
++++ b/src/synthesis/mod.rs
+@@ -34,6 +34,6 @@ pub mod unison;
+ pub(crate) mod r1_std;
+ 
+ pub(crate) mod r2_std;
+-mod std_phonemes;
++pub(crate) mod std_phonemes;
+ pub mod instruments;
+ pub mod ornament;
+diff --git a/src/synthesis/r2_std/decoder.rs b/src/synthesis/r2_std/decoder.rs
+index bdae3d9..d2a466a 100644
+--- a/src/synthesis/r2_std/decoder.rs
++++ b/src/synthesis/r2_std/decoder.rs
+@@ -62,6 +62,10 @@ impl SourceDecoder {
+                 return Err(Error::Unsupported("LCOD physical decoder geometry"));
+             }
+         }
++        Ok(Self::from_nyquist(nyquist))
++    }
++
++    pub fn from_nyquist(nyquist: f32) -> Self {
+         let linear = (0..2048)
+             .map(|i| ((nyquist + nyquist) * (i as f32)) / 2048.0)
+             .collect();
+@@ -75,14 +79,14 @@ impl SourceDecoder {
+                 ((arg * f32::from_bits(0x3fb8aa3b)).exp2() - 1.0) * 700.0
+             })
+             .collect();
+-        Ok(Self {
++        Self {
+             nyquist,
+             linear,
+             mel,
+             noise_axis: uniform(256, nyquist),
+             ap_axis: uniform(6, nyquist),
+             lip_divisors: lip_divisors(nyquist),
+-        })
++        }
+     }
+     pub fn decode(&self, frame: &AcousticFrame) -> Result<DecodedFrame> {
+         let row = &frame.0;
+diff --git a/src/synthesis/r2_std/mod.rs b/src/synthesis/r2_std/mod.rs
+index 557547b..7dab453 100644
+--- a/src/synthesis/r2_std/mod.rs
++++ b/src/synthesis/r2_std/mod.rs
+@@ -20,13 +20,13 @@ mod japanese_dictionary;
+ mod lf;
+ mod lyric_assignment;
+ mod noise_filter_tables;
+-mod noise_tables;
++pub(crate) mod noise_tables;
+ mod noise_synthesis;
+ mod overlap;
+ mod overlap_correction;
+ mod overlap_fade;
+ mod phonetics;
+-mod p3;
++pub(crate) mod p3;
+ mod pitch_transform;
+ mod pitch_baseline;
+ mod preparation;
+diff --git a/src/synthesis/r2_std/noise_tables.rs b/src/synthesis/r2_std/noise_tables.rs
+index 78f9009..19e7709 100644
+--- a/src/synthesis/r2_std/noise_tables.rs
++++ b/src/synthesis/r2_std/noise_tables.rs
+@@ -6,7 +6,7 @@ use super::{
+     lf::fast_sin,
+     noise_filter_tables::{HIGH_A, HIGH_B, LOW_A, LOW_B},
+ };
+-pub(super) struct NoiseTables {
++pub(crate) struct NoiseTables {
+     pub bands: [Vec<f32>; 4],
+ }
+ impl NoiseTables {
+@@ -18,6 +18,15 @@ impl NoiseTables {
+         {
+             return Err(Error::Format("P3 noise channel edges"));
+         }
++        Self::from_edges([edges[0], edges[1], edges[2]], rng)
++    }
++
++    pub fn from_edges(edges: [f64; 3], rng: &mut u32) -> Result<Self> {
++        if edges.iter().any(|x| !x.is_finite() || *x <= 0.0)
++            || edges.windows(2).any(|v| v[1] <= v[0])
++        {
++            return Err(Error::Format("P3 noise channel edges"));
++        }
+         let mut bands = std::array::from_fn(|_| Vec::new());
+         for _epoch in 0..2 {
+             for c in 0..4 {
+diff --git a/src/synthesis/r2_std/p3/mod.rs b/src/synthesis/r2_std/p3/mod.rs
+index a639f40..108f5f1 100644
+--- a/src/synthesis/r2_std/p3/mod.rs
++++ b/src/synthesis/r2_std/p3/mod.rs
+@@ -10,7 +10,7 @@ const RATE: f32 = 44100.0;
+ const RING: usize = 8820;
+ const FFT: usize = 1024;
+ 
+-pub(super) struct Renderer {
++pub(crate) struct Renderer {
+     power: [Ring;4],
+     mixed: Ring,
+     noise: Ring,
+diff --git a/src/synthesis/stages/sv1_duration.rs b/src/synthesis/stages/sv1_duration.rs
+index 6768871..f18dd45 100644
+--- a/src/synthesis/stages/sv1_duration.rs
++++ b/src/synthesis/stages/sv1_duration.rs
+@@ -3,15 +3,27 @@ mod encoding;
+ mod frontend;
+ mod postprocess;
+ 
+-use crate::synthesis::voice::{PreparedTree, Result, VoiceError};
++use crate::synthesis::voice::{PreparedTree, Result, VoiceError, embedded::types};
+ 
+-use super::duration::{DurationPrediction, DurationRecord, DurationResult};
++use super::duration::{DurationPrediction, DurationRecord, DurationResult, PhoneFeatures};
+ use configuration::Configuration;
+ 
++enum Layout {
++    Gen2a {
++        children: [usize; 6],
++        configuration: Configuration,
++    },
++    Gen2 {
++        children: [usize; 4],
++        frontend_channels: usize,
++        style_width: usize,
++        language_width: usize,
++    },
++}
++
+ pub struct Sv1DurationStage<'a> {
+     tree: &'a PreparedTree,
+-    children: [usize; 6],
+-    configuration: Configuration,
++    layout: Layout,
+ }
+ 
+ pub struct Sv1DurationResult {
+@@ -22,11 +34,52 @@ pub struct Sv1DurationResult {
+ 
+ impl<'a> Sv1DurationStage<'a> {
+     pub fn prepare(tree: &'a PreparedTree) -> Result<Self> {
++        let root = tree.node(tree.root_index())?;
++        if root.type_id == types::DURATION_GEN2_TYPE_ID {
++            let children: [usize; 4] = root
++                .children
++                .as_slice()
++                .try_into()
++                .map_err(|_| VoiceError::new("SV1 gen2 duration requires four serialized children"))?;
++            let fe = tree.node(children[0])?;
++            let fe_payload = tree.payload(children[0])?;
++            if fe.type_id != types::DURATION_FRONTEND_V1_TYPE_ID
++                || fe.children.len() < 4
++                || fe_payload.len() != 8
++            {
++                return Err(VoiceError::new("Invalid SV1 gen2 duration frontend"));
++            }
++            let frontend_channels = u32::from_le_bytes(fe_payload[..4].try_into().unwrap()) as usize;
++            let in_norm = tree.range_normalizer(fe.children[2])?;
++            let out_norm = tree.range_normalizer(fe.children[3])?;
++            if in_norm.channels() != frontend_channels || out_norm.channels() != 1 || frontend_channels < 4 {
++                return Err(VoiceError::new("Invalid SV1 gen2 duration normalizer dimensions"));
++            }
++            let style = tree
++                .tensor(children[2])?
++                .vector()
++                .filter(|v| !v.is_empty())
++                .ok_or_else(|| VoiceError::new("SV1 gen2 duration style is not a float vector"))?;
++            let crate::synthesis::voice::PreparedModule::Embedding(lang_emb) = &tree.node(children[3])?.module else {
++                return Err(VoiceError::new("SV1 gen2 duration requires language embedding"));
++            };
++            return Ok(Self {
++                tree,
++                layout: Layout::Gen2 {
++                    children,
++                    frontend_channels,
++                    style_width: style.len(),
++                    language_width: lang_emb.features(),
++                },
++            });
++        }
+         let (configuration, children) = configuration::validate(tree)?;
+         Ok(Self {
+             tree,
+-            children,
+-            configuration,
++            layout: Layout::Gen2a {
++                children,
++                configuration,
++            },
+         })
+     }
+ 
+@@ -35,25 +88,123 @@ impl<'a> Sv1DurationStage<'a> {
+     }
+ 
+     pub fn predict_explicit_with_scales(&self, records: &[DurationRecord], scales: Option<&[f32]>) -> Result<Sv1DurationResult> {
+-        let phones = frontend::prepare(self.tree, self.children[0], records)?;
++        match &self.layout {
++            Layout::Gen2a { children, configuration } => {
++                let phones = frontend::prepare(self.tree, children[0], records)?;
++                let scalars = if phones.is_empty() {
++                    Vec::new()
++                } else {
++                    let features =
++                        encoding::encode(self.tree, children, *configuration, &phones)?;
++                    let scalars = self.tree.execute_node(children[1], &features)?;
++                    if scalars.len() != phones.len() || scalars.iter().any(|value| !value.is_finite()) {
++                        return Err(VoiceError::new(
++                            "SV1 duration must produce one finite scalar per phone",
++                        ));
++                    }
++                    scalars
++                };
++                let (durations, record_seconds) =
++                    postprocess::execute(self.tree, children[0], records, &scalars, scales)?;
++                Ok(Sv1DurationResult {
++                    result: DurationResult {
++                        natural_frames: durations.iter().map(|phone|phone.frames).collect(),
++                        durations,
++                        prediction: DurationPrediction {
++                            phones,
++                            scalars,
++                            impulse_values: Vec::new(),
++                            impulse_positions: Vec::new(),
++                        },
++                    },
++                    record_seconds,
++                })
++            }
++            Layout::Gen2 { children, frontend_channels, style_width, language_width } => {
++                self.predict_gen2(children, *frontend_channels, *style_width, *language_width, records, scales)
++            }
++        }
++    }
++
++    fn predict_gen2(
++        &self,
++        children: &[usize; 4],
++        frontend_channels: usize,
++        style_width: usize,
++        language_width: usize,
++        records: &[DurationRecord],
++        scales: Option<&[f32]>,
++    ) -> Result<Sv1DurationResult> {
++        let fe = self.tree.node(children[0])?;
++        let in_norm = self.tree.range_normalizer(fe.children[2])?;
++        let style = self.tree.tensor(children[2])?.vector()
++            .ok_or_else(|| VoiceError::new("SV1 gen2 duration style missing"))?;
++        let total_width = frontend_channels + style_width + language_width;
++
++        let mut phones = Vec::new();
++        let mut raw_features = Vec::new();
++        for (record_index, record) in records.iter().enumerate() {
++            let (_, seconds) = frontend::timing(record)?;
++            let count = record.phones.len();
++            let log_dur = (seconds + f64::from(0.01_f32)).ln() as f32;
++            for (left_index, phone) in record.phones.iter().enumerate() {
++                let resolved = self.tree.resolve_phone_alphabet(&phone.language, &phone.token, phone.xsampa)?;
++                let mut fe_row = vec![0.0_f32; frontend_channels];
++                if resolved.unified_phone_index < frontend_channels.saturating_sub(3) {
++                    fe_row[resolved.unified_phone_index] = 1.0;
++                }
++                fe_row[frontend_channels - 3] = if count > 1 {
++                    left_index as f32 / (count - 1) as f32
++                } else {
++                    0.0
++                };
++                fe_row[frontend_channels - 2] = (count as f32).clamp(1.0, 9.0);
++                fe_row[frontend_channels - 1] = log_dur;
++
++                let mut norm_row = vec![0.0_f32; frontend_channels];
++                in_norm.normalize(&fe_row, &mut norm_row, true)
++                    .map_err(|e| VoiceError::new(e.to_string()))?;
++
++                raw_features.extend_from_slice(&norm_row);
++                raw_features.extend_from_slice(style);
++                super::duration::encoding::embedding(
++                    self.tree,
++                    children[3],
++                    resolved.language_index,
++                    language_width,
++                    &mut raw_features,
++                )?;
++
++                phones.push(PhoneFeatures {
++                    unified_phone_index: resolved.unified_phone_index,
++                    language_index: resolved.language_index,
++                    left_index,
++                    right_index: count - left_index - 1,
++                    pitch: record.note.pitch + record.pitch_offset,
++                    duration: log_dur,
++                    record_index,
++                    used_silence_fallback: resolved.used_silence_fallback,
++                });
++            }
++        }
++
+         let scalars = if phones.is_empty() {
+             Vec::new()
+         } else {
+-            let features =
+-                encoding::encode(self.tree, &self.children, self.configuration, &phones)?;
+-            let scalars = self.tree.execute_node(self.children[1], &features)?;
+-            if scalars.len() != phones.len() || scalars.iter().any(|value| !value.is_finite()) {
+-                return Err(VoiceError::new(
+-                    "SV1 duration must produce one finite scalar per phone",
+-                ));
++            let seq = crate::synthesis::inference::Sequence::new(phones.len(), total_width, raw_features)?;
++            let mut runtime = crate::synthesis::inference::ModelRuntime::new(self.tree);
++            let out = runtime.execute(children[1], &seq, true)?;
++            if out.frames != phones.len() || out.channels != 1 || out.values.iter().any(|v| !v.is_finite()) {
++                return Err(VoiceError::new("SV1 gen2 duration must produce one finite scalar per phone"));
+             }
+-            scalars
++            out.values
+         };
++
+         let (durations, record_seconds) =
+-            postprocess::execute(self.tree, self.children[0], records, &scalars, scales)?;
++            postprocess::execute(self.tree, children[0], records, &scalars, scales)?;
+         Ok(Sv1DurationResult {
+             result: DurationResult {
+-                natural_frames: durations.iter().map(|phone|phone.frames).collect(),
++                natural_frames: durations.iter().map(|phone| phone.frames).collect(),
+                 durations,
+                 prediction: DurationPrediction {
+                     phones,
+diff --git a/src/synthesis/stages/sv1_f0.rs b/src/synthesis/stages/sv1_f0.rs
+index 0d7252b..d690407 100644
+--- a/src/synthesis/stages/sv1_f0.rs
++++ b/src/synthesis/stages/sv1_f0.rs
+@@ -11,7 +11,7 @@ use crate::synthesis::{
+     stages::f0::{PitchResult, TimedPhone, frontend::FrontendNote},
+     voice::{
+         PreparedTree, Result, Sv1VoiceFeatures, VoiceError,
+-        embedded::types::{F0_ROOT_TYPE_ID, F0_WRAPPER_TYPE_ID},
++        embedded::types::{F0_ROOT_TYPE_ID, F0_ROOT_V0_TYPE_ID, F0_WRAPPER_TYPE_ID, F0_WRAPPER_V0_TYPE_ID},
+     },
+ };
+ 
+@@ -68,29 +68,37 @@ impl<'a> Sv1F0Stage<'a> {
+     ) -> Result<Self> {
+         let wrapper = tree.node(tree.root_index())?;
+         let payload = tree.payload(tree.root_index())?;
+-        if wrapper.type_id != F0_WRAPPER_TYPE_ID
++        let is_v0_wrapper = wrapper.type_id == F0_WRAPPER_V0_TYPE_ID;
++        if (!is_v0_wrapper && (wrapper.type_id != F0_WRAPPER_TYPE_ID || payload.len() != 16))
++            || (is_v0_wrapper && payload.len() != 8)
+             || wrapper.children.len() != 1
+-            || payload.len() != 16
+         {
+             return Err(VoiceError::new("Expected the compatible DDS F0 wrapper"));
+         }
+-        let parameters: Vec<f32> = payload
+-            .as_chunks::<4>()
+-            .0
+-            .iter()
+-            .take(3)
+-            .map(|value| f32::from_le_bytes(*value))
+-            .collect();
++        let parameters: [f32; 3] = if is_v0_wrapper {
++            [
++                f32::from_le_bytes(payload[0..4].try_into().unwrap()),
++                f32::from_le_bytes(payload[4..8].try_into().unwrap()),
++                0.7,
++            ]
++        } else {
++            [
++                f32::from_le_bytes(payload[0..4].try_into().unwrap()),
++                f32::from_le_bytes(payload[4..8].try_into().unwrap()),
++                f32::from_le_bytes(payload[8..12].try_into().unwrap()),
++            ]
++        };
+         if parameters.iter().any(|value| !value.is_finite()) {
+             return Err(VoiceError::new("Compatible DDS F0 controls must be finite"));
+         }
+         let root = tree.node(wrapper.children[0])?;
+-        if root.type_id != F0_ROOT_TYPE_ID
+-            || root.children.len() != 5
++        let is_v0_root = root.type_id == F0_ROOT_V0_TYPE_ID;
++        if (!is_v0_root && (root.type_id != F0_ROOT_TYPE_ID || root.children.len() != 5))
++            || (is_v0_root && root.children.len() != 4)
+             || !tree.payload(wrapper.children[0])?.is_empty()
+         {
+             return Err(VoiceError::new(
+-                "Expected the five-child compatible DDS F0 model",
++                "Expected the compatible DDS F0 model",
+             ));
+         }
+         let frontend = Frontend::prepare(tree, root.children[0])?;
+@@ -98,20 +106,24 @@ impl<'a> Sv1F0Stage<'a> {
+             .tensor(root.children[1])?
+             .vector()
+             .ok_or_else(|| VoiceError::new("Compatible F0 style is not a float vector"))?;
+-        // Project the improvisation switch (1 or 0) onto the stored style
+-        // before each pitch request.
+-        let mut runtime = ModelRuntime::new(tree);
+-        let mut style = |input: f32| -> Result<Vec<f32>> {
+-            let projection =
+-                runtime.execute(root.children[2], &Sequence::new(1, 1, vec![input])?, true)?;
+-            if projection.frames != 1 || projection.channels != stored.len() {
+-                return Err(VoiceError::new(
+-                    "Compatible F0 style projection width differs from the stored style",
+-                ));
+-            }
+-            Ok(stored.iter().zip(&projection.values).map(|(stored, projected)| stored + projected).collect())
++        let (styles, features_idx, sampler_idx) = if is_v0_root {
++            ([stored.to_vec(), stored.to_vec()], root.children[2], root.children[3])
++        } else {
++            // Project the improvisation switch (1 or 0) onto the stored style
++            // before each pitch request.
++            let mut runtime = ModelRuntime::new(tree);
++            let mut style = |input: f32| -> Result<Vec<f32>> {
++                let projection =
++                    runtime.execute(root.children[2], &Sequence::new(1, 1, vec![input])?, true)?;
++                if projection.frames != 1 || projection.channels != stored.len() {
++                    return Err(VoiceError::new(
++                        "Compatible F0 style projection width differs from the stored style",
++                    ));
++                }
++                Ok(stored.iter().zip(&projection.values).map(|(stored, projected)| stored + projected).collect())
++            };
++            ([style(1.0)?, style(0.0)?], root.children[3], root.children[4])
+         };
+-        let styles = [style(1.0)?, style(0.0)?];
+         let (resolved_temp, resolved_pos_scale, resolved_flagged_scale) = match contract {
+             Contract::Compatible => (1.0, 1.0, parameters[2]),
+             Contract::Native { .. } => sv1_features
+@@ -121,8 +133,8 @@ impl<'a> Sv1F0Stage<'a> {
+         Ok(Self {
+             tree,
+             frontend,
+-            features: root.children[3],
+-            sampler: root.children[4],
++            features: features_idx,
++            sampler: sampler_idx,
+             styles,
+             contract,
+             defaults: controls::Defaults {
+diff --git a/src/synthesis/stages/sv1_f0/frontend.rs b/src/synthesis/stages/sv1_f0/frontend.rs
+index d1e3b2a..81f8072 100644
+--- a/src/synthesis/stages/sv1_f0/frontend.rs
++++ b/src/synthesis/stages/sv1_f0/frontend.rs
+@@ -9,7 +9,7 @@ use crate::synthesis::{
+     voice::{PhoneSet, PreparedModule, PreparedTree, Result, VoiceError},
+ };
+ 
+-use crate::synthesis::voice::embedded::types::F0_FRONTEND_TYPE_ID;
++use crate::synthesis::voice::embedded::types::{F0_FRONTEND_TYPE_ID, F0_FRONTEND_V1_TYPE_ID};
+ 
+ pub(super) struct Frontend<'a> {
+     languages: Vec<&'a PhoneSet>,
+@@ -30,13 +30,23 @@ impl<'a> Frontend<'a> {
+     pub fn prepare(tree: &'a PreparedTree, index: usize) -> Result<Self> {
+         let node = tree.node(index)?;
+         let payload = tree.payload(index)?;
+-        if node.type_id != F0_FRONTEND_TYPE_ID || node.children.len() != 3 || payload.len() != 8 {
+-            return Err(VoiceError::new(
+-                "Expected the compatible ten-channel F0 frontend",
+-            ));
+-        }
+-        let categories = u32::from_le_bytes(payload[..4].try_into().unwrap());
+-        let frame_seconds = f32::from_le_bytes(payload[4..].try_into().unwrap());
++        let (categories, frame_seconds, expected_channels) = if node.type_id == F0_FRONTEND_V1_TYPE_ID {
++            if node.children.len() != 3 || payload.len() != 12 {
++                return Err(VoiceError::new("Expected the v1 F0 frontend"));
++            }
++            let categories = u32::from_le_bytes(payload[4..8].try_into().unwrap());
++            let frame_seconds = f32::from_le_bytes(payload[8..12].try_into().unwrap());
++            (categories, frame_seconds, 4usize)
++        } else {
++            if node.type_id != F0_FRONTEND_TYPE_ID || node.children.len() != 3 || payload.len() != 8 {
++                return Err(VoiceError::new(
++                    "Expected the compatible ten-channel F0 frontend",
++                ));
++            }
++            let categories = u32::from_le_bytes(payload[..4].try_into().unwrap());
++            let frame_seconds = f32::from_le_bytes(payload[4..].try_into().unwrap());
++            (categories, frame_seconds, 10usize)
++        };
+         if categories > 1 || !frame_seconds.is_finite() || frame_seconds <= 0.0 {
+             return Err(VoiceError::new(
+                 "Invalid compatible F0 frontend configuration",
+@@ -50,7 +60,7 @@ impl<'a> Frontend<'a> {
+             .collect::<Result<Vec<_>>>()?;
+         let unified = phone_set(tree, node.children[1])?;
+         let normalizer = tree.standard_normalizer(node.children[2])?;
+-        if languages.is_empty() || normalizer.channels() != 10 {
++        if languages.is_empty() || normalizer.channels() != expected_channels {
+             return Err(VoiceError::new(
+                 "Compatible F0 frontend has invalid language or normalization dimensions",
+             ));
+@@ -97,7 +107,8 @@ impl<'a> Frontend<'a> {
+                 "SV1 F0 note languages differ from its note count",
+             ));
+         }
+-        let mut rows = Sequence::zeros(notes.len(), 10)?;
++        let note_channels = self.normalizer.channels();
++        let mut rows = Sequence::zeros(notes.len(), note_channels)?;
+         for (index, note) in notes.iter().enumerate() {
+             let duration = match contract {
+                 Contract::Compatible => duration_seconds(note)?,
+@@ -109,7 +120,7 @@ impl<'a> Frontend<'a> {
+                     "Invalid DDS F0 note kind or pitch",
+                 ));
+             }
+-            let row = &mut rows.values[index * 10..(index + 1) * 10];
++            let row = &mut rows.values[index * note_channels..(index + 1) * note_channels];
+             let breath = note.phones.first().is_some_and(|phone| phone == "br")
+                 && match contract {
+                     Contract::Compatible => true,
+@@ -120,20 +131,22 @@ impl<'a> Frontend<'a> {
+             row[1] = f32::from(note.kind == 2);
+             row[2] = pitch;
+             row[3] = (duration + 0.001).min(5.0).ln() as f32;
+-            // Native note flags mark rest context, not this model feature.
+-            // Keep the unused native lane zero before normalization.
+-            row[4] = match contract {
+-                Contract::Compatible => f32::from(note.flag),
+-                Contract::Native { .. } => 0.0,
+-            };
+-            let tones_enabled = tones_enabled(contract, sv1_context, index);
+-            if tones_enabled
+-                && let Some(tag) = note.tag.as_deref()
+-                && let Some(tone) = ["1", "2", "3", "4", "5"]
+-                    .iter()
+-                    .position(|value| *value == tag)
+-            {
+-                row[5 + tone] = 1.0;
++            if note_channels >= 10 {
++                // Native note flags mark rest context, not this model feature.
++                // Keep the unused native lane zero before normalization.
++                row[4] = match contract {
++                    Contract::Compatible => f32::from(note.flag),
++                    Contract::Native { .. } => 0.0,
++                };
++                let tones_enabled = tones_enabled(contract, sv1_context, index);
++                if tones_enabled
++                    && let Some(tag) = note.tag.as_deref()
++                    && let Some(tone) = ["1", "2", "3", "4", "5"]
++                        .iter()
++                        .position(|value| *value == tag)
++                {
++                    row[5 + tone] = 1.0;
++                }
+             }
+         }
+         let mut normalized = vec![0.0; rows.values.len()];
+diff --git a/src/synthesis/stages/sv1_f0/sampler.rs b/src/synthesis/stages/sv1_f0/sampler.rs
+index 6e9e46f..93a9251 100644
+--- a/src/synthesis/stages/sv1_f0/sampler.rs
++++ b/src/synthesis/stages/sv1_f0/sampler.rs
+@@ -4,7 +4,7 @@ mod inputs;
+ use crate::synthesis::{
+     inference::{ModelRuntime, Sequence, ops::standard_normalizer::StandardNormalizer},
+     stages::f0::{frontend::FrontendNote, statistics::SamplerStatistics},
+-    voice::{PreparedTree, Result, VoiceError, embedded::types::F0_SAMPLER_TYPE_ID},
++    voice::{PreparedTree, Result, VoiceError, embedded::types::{F0_SAMPLER_TYPE_ID, TIMBRE_DIFFUSION_TYPE_ID}},
+ };
+ 
+ pub(super) struct SampleResult {
+@@ -61,6 +61,57 @@ pub(super) fn sample(
+     let mut runtime = ModelRuntime::new(tree);
+     let scalar = runtime.execute(children[0], source, true)?;
+     require_shape(&scalar, source.frames, 1, "source projection")?;
++    if children.len() == 3 {
++        let embed_w = config.positional_width;
++        let embed_scale = config.positional_scale;
++        let channels = context.channels + 2 * embed_w + 1;
++        let mut cond = Sequence::zeros(source.frames, channels)?;
++        let half = embed_w / 2;
++        let rate = f32::from_bits(0xc1d4_9a78) / embed_w as f32;
++        for frame in 0..source.frames {
++            let row = &mut cond.values[frame * channels..(frame + 1) * channels];
++            row[..context.channels].copy_from_slice(context.frame(frame)?);
++            let first = context.channels;
++            let second = first + embed_w;
++            let end = second + embed_w;
++            for (slot, val) in [(first, positions[frame][0]), (second, positions[frame][1])] {
++                let scale = embed_scale * val;
++                for i in 0..half {
++                    let angle = (i as f32 * rate).exp2() * scale;
++                    row[slot + i] = angle.sin();
++                    row[slot + half + i] = angle.cos();
++                }
++            }
++            row[end] = noise[frame];
++        }
++        let hidden = runtime.execute_conditioned(children[1], &scalar, &cond, true)?;
++        let pitch = runtime.execute(children[2], &hidden, true)?;
++        require_shape(&pitch, source.frames, 1, "v0 pitch head")?;
++        let denorm = pitch
++            .values
++            .iter()
++            .map(|&value| {
++                normalizer
++                    .denormalize_scalar(2, value)
++                    .map_err(|error| VoiceError::new(error.to_string()))
++            })
++            .collect::<Result<Vec<_>>>()?;
++        if denorm.iter().any(|value| !value.is_finite()) {
++            return Err(VoiceError::new("DDS v0 pitch is not finite"));
++        }
++        let predicted_controls = super::statistics::estimate(
++            &denorm,
++            vowel_mask,
++            notes,
++            note_frames,
++            transpose,
++            contract,
++        )?;
++        return Ok(SampleResult {
++            pitch: pitch.values,
++            predicted_controls,
++        });
++    }
+     let packed = inputs::pack_scalar(&scalar, config.group_frames)?;
+     let base = inputs::group_mean(context, config.group_frames)?;
+     #[cfg(feature="acoustic-diagnostic")]
+@@ -193,7 +244,9 @@ struct Configuration {
+ impl Configuration {
+     fn prepare(tree: &PreparedTree, index: usize) -> Result<Self> {
+         let node = tree.node(index)?;
+-        if node.type_id != F0_SAMPLER_TYPE_ID || node.children.len() != 9 {
++        if !matches!(node.type_id, F0_SAMPLER_TYPE_ID | TIMBRE_DIFFUSION_TYPE_ID)
++            || !matches!(node.children.len(), 3 | 9)
++        {
+             return Err(VoiceError::new(
+                 "Unsupported SV1 grouped pitch sampler topology",
+             ));
+@@ -204,9 +257,17 @@ impl Configuration {
+                 "Invalid SV1 pitch sampler configuration size",
+             ));
+         }
+-        let positional_width = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
+-        let positional_scale = f32::from_le_bytes(payload[4..8].try_into().unwrap());
+-        let group_frames = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
++        let (positional_width, positional_scale, group_frames) = if node.children.len() == 3 {
++            let group_frames = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
++            let positional_width = u32::from_le_bytes(payload[4..8].try_into().unwrap()) as usize;
++            let positional_scale = f32::from_le_bytes(payload[8..12].try_into().unwrap());
++            (positional_width, positional_scale, group_frames)
++        } else {
++            let positional_width = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
++            let positional_scale = f32::from_le_bytes(payload[4..8].try_into().unwrap());
++            let group_frames = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
++            (positional_width, positional_scale, group_frames)
++        };
+         if positional_width < 2
+             || !positional_width.is_multiple_of(2)
+             || !positional_scale.is_finite()
+diff --git a/src/synthesis/voice/embedded/stages.rs b/src/synthesis/voice/embedded/stages.rs
+index 65e69d8..61732f3 100644
+--- a/src/synthesis/voice/embedded/stages.rs
++++ b/src/synthesis/voice/embedded/stages.rs
+@@ -97,4 +97,34 @@ pub(super) const ENTRIES: &[Entry] = &[
+         0xf903d9ccdf4f9068, 0xd902e12b4a80aa93, 0xea67b5217473a52e, 0x585cad7e8c2e51e6,
+         0x229d834f28a49188, 0xce8a79eed68f751b, 0x618fd1bc101c6bed, 0xff332efe8be62389,
+     ], id: [0x53, 0x56, 0x31, 0x54, 0x59, 0x50, 0x45, 0x00, 0x4a, 0x28, 0xd5, 0xa7, 0x52, 0x9d, 0x18, 0x2b] },
++
++    Entry { aliases: [
++        0x833abc9a740eb53c, 0xaabc14cd95a2da46, 0xa22812e59d77c79d, 0xd0ad53b495df5572,
++        0xaedbd02543734516, 0x714d252fe35df52d, 0x5b441aee35b8ae98, 0x19c29da99227ef30,
++        0x6bd8725781698ff6, 0x1c71096d67ee9855, 0xa8e7b16833ecd623, 0x9c9801ebb1932de7,
++    ], id: types::DURATION_GEN2_TYPE_ID },
++
++    Entry { aliases: [
++        0xff369d74e595e053, 0xea62cd7c31e381b9, 0x319b1f6e37917d86, 0x0590a2eba966c06d,
++        0x18b55c1e22abaa69, 0x825a32102572a4b6, 0xf0c8bcd6e4fe8487, 0x77f5f6f551d96ccf,
++        0xd9177e50638444c9, 0xa097f42e2e5fe22e, 0xc6ea162cf9c090b8, 0x32870389962bfa04,
++    ], id: types::DURATION_FRONTEND_V1_TYPE_ID },
++
++    Entry { aliases: [
++        0xcdaa580f47fd9e20, 0x0af428e11b85dc3e, 0xb8a70450e629e7a9, 0xa7307e0a335c6c8a,
++        0xfdffd123b68da46e, 0x7285bd4c093dd499, 0x926cf942e812718c, 0xda3d2bfe91ecda34,
++        0xbafc7355f483ef4e, 0xfd15d804db87d871, 0x8da841ed07fdb16b, 0x3aa0e825e516dc3f,
++    ], id: types::F0_WRAPPER_V0_TYPE_ID },
++
++    Entry { aliases: [
++        0x5a9b18d18bd0a9e0, 0xe6b21c47318fc3be, 0xa7c9bd27153ad671, 0xefdbf0930e3fa3ca,
++        0x0391e12f813719ae, 0x67e54613116bbfa1, 0xbc02fd869c4bf90c, 0xa70da359d42dc134,
++        0xc3f48361c2108d8e, 0xc4a70f93dca18bf9, 0xe243b1f2726d6b83, 0x1b10c99c0e02d9a7,
++    ], id: types::F0_ROOT_V0_TYPE_ID },
++
++    Entry { aliases: [
++        0x31a041e582ecb68c, 0x410409e4183078da, 0xebef2d0aff0a79fd, 0x4364a754a4419cf6,
++        0x9e4d9bbd15e859ca, 0x13daeb19652838ed, 0x8530d9203e56dcd8, 0x0f6d8acb9cd6f500,
++        0x5eb03def56c1cdaa, 0x7346b06f157fbcc5, 0xf28f455c0729b0e7, 0xc7a7fb4d89103a4b,
++    ], id: types::F0_FRONTEND_V1_TYPE_ID },
+ ];
+diff --git a/src/synthesis/voice/embedded/types.rs b/src/synthesis/voice/embedded/types.rs
+index c4350c8..7c1ab94 100644
+--- a/src/synthesis/voice/embedded/types.rs
++++ b/src/synthesis/voice/embedded/types.rs
+@@ -40,3 +40,24 @@ pub(crate) const TIMBRE_CONTEXT_TYPE_ID: [u8; 16] = [
+ pub(crate) const TIMBRE_DIFFUSION_TYPE_ID: [u8; 16] = [
+     0x53, 0x56, 0x31, 0x54, 0x59, 0x50, 0x45, 0x00, 0x5d, 0x82, 0x10, 0x70, 0x27, 0xc6, 0xf6, 0x7f,
+ ];
++pub(crate) const DURATION_GEN2_TYPE_ID: [u8; 16] = [
++    0x53, 0x56, 0x31, 0x54, 0x59, 0x50, 0x45, 0x00, 0x3c, 0xb5, 0x0e, 0x74, 0x9a, 0xbc, 0x3a, 0x83,
++];
++pub(crate) const DURATION_FRONTEND_V1_TYPE_ID: [u8; 16] = [
++    0x53, 0x56, 0x31, 0x54, 0x59, 0x50, 0x45, 0x00, 0x53, 0xe0, 0x95, 0xe5, 0x74, 0x9d, 0x36, 0xff,
++];
++pub(crate) const BC1D_WRAPPER_TYPE_ID: [u8; 16] = [
++    0xe2, 0x15, 0xcd, 0x35, 0x7d, 0x9e, 0x85, 0x7e, 0xf1, 0xac, 0xdb, 0x2d, 0xc2, 0xce, 0xd9, 0xda,
++];
++pub(crate) const RESIDUAL_V0_TYPE_ID: [u8; 16] = [
++    0xe0, 0xc6, 0xa9, 0xd3, 0xe0, 0xde, 0x5b, 0x57, 0xad, 0x3b, 0xe2, 0x62, 0x32, 0xe8, 0x06, 0xb0,
++];
++pub(crate) const F0_WRAPPER_V0_TYPE_ID: [u8; 16] = [
++    0x53, 0x56, 0x31, 0x54, 0x59, 0x50, 0x45, 0x00, 0x20, 0x9e, 0xfd, 0x47, 0x0f, 0x58, 0xaa, 0xcd,
++];
++pub(crate) const F0_ROOT_V0_TYPE_ID: [u8; 16] = [
++    0x53, 0x56, 0x31, 0x54, 0x59, 0x50, 0x45, 0x00, 0xe0, 0xa9, 0xd0, 0x8b, 0xd1, 0x18, 0x9b, 0x5a,
++];
++pub(crate) const F0_FRONTEND_V1_TYPE_ID: [u8; 16] = [
++    0x53, 0x56, 0x31, 0x54, 0x59, 0x50, 0x45, 0x00, 0x8c, 0xb6, 0xec, 0x82, 0xe5, 0x41, 0xa0, 0x31,
++];
+diff --git a/src/synthesis/voice/nofs.rs b/src/synthesis/voice/nofs.rs
+index f3c8aef..7b18952 100644
+--- a/src/synthesis/voice/nofs.rs
++++ b/src/synthesis/voice/nofs.rs
+@@ -68,7 +68,8 @@ pub(super) fn describe(archive: &mut NofsArchive) -> Result<Description> {
+             );
+         } else if let Some(rank) = f0_dds_rank(&key) {
+             let header = archive.prefix(index, 28)?;
+-            if embedded::root_type(&header)? != types::F0_WRAPPER_TYPE_ID {
++            let root = embedded::root_type(&header)?;
++            if root != types::F0_WRAPPER_TYPE_ID && root != types::F0_WRAPPER_V0_TYPE_ID {
+                 return Err(VoiceError::new("Unsupported SV1 model type"));
+             }
+             if rank == best_f0_rank {
+@@ -83,8 +84,8 @@ pub(super) fn describe(archive: &mut NofsArchive) -> Result<Description> {
+         } else if model_key(&key) {
+             let header = archive.prefix(index, 28)?;
+             let role = match embedded::root_type(&header)? {
+-                types::DURATION_TYPE_ID => "duration",
+-                types::F0_WRAPPER_TYPE_ID => "f0",
++                types::DURATION_TYPE_ID | types::DURATION_GEN2_TYPE_ID => "duration",
++                types::F0_WRAPPER_TYPE_ID | types::F0_WRAPPER_V0_TYPE_ID => "f0",
+                 types::TIMBRE_TYPE_ID => "timbre",
+                 types::VOCODER_TYPE_ID => "vocoder",
+                 _ => return Err(VoiceError::new("Unsupported SV1 model type")),
+@@ -96,7 +97,7 @@ pub(super) fn describe(archive: &mut NofsArchive) -> Result<Description> {
+             }
+         }
+     }
+-    let missing = ["duration", "f0", "timbre", "vocoder"]
++    let missing = ["duration", "f0", "timbre"]
+         .into_iter()
+         .filter(|role| !models.contains_key(role))
+         .collect::<Vec<_>>();
+diff --git a/src/synthesis/voice/preparation.rs b/src/synthesis/voice/preparation.rs
+index 021639d..4c84ff6 100644
+--- a/src/synthesis/voice/preparation.rs
++++ b/src/synthesis/voice/preparation.rs
+@@ -189,7 +189,9 @@ impl PreparedVoice {
+                 TimbreNetwork::prepare(self.model("timbre")?, self.speaker, self.retained_acoustic_noise_only)?;
+             }
+         }
+-        VocoderStage::prepare(self.model("vocoder")?)?;
++        if self.has_model("vocoder") || self.family != VoiceFamily::Sv1 {
++            VocoderStage::prepare(self.model("vocoder")?)?;
++        }
+         Ok(())
+     }
+ 
+@@ -248,6 +250,13 @@ impl PreparedVoice {
+         Ok(())
+     }
+ 
++    pub fn has_model(&self, role: &str) -> bool {
++        if role == "vocoder" && self.vocoder_override.is_some() {
++            return true;
++        }
++        self.find_model(role).is_ok()
++    }
++
+     pub fn model(&self, role: &str) -> Result<&PreparedTree> {
+         if role == "vocoder" && let Some(model) = &self.vocoder_override { model.validate_current()?; return Ok(&model.tree); }
+         Ok(self.find_model(role)?.tree.as_ref())
+diff --git a/src/synthesis/voice/prepared.rs b/src/synthesis/voice/prepared.rs
+index 42e5e47..e786138 100644
+--- a/src/synthesis/voice/prepared.rs
++++ b/src/synthesis/voice/prepared.rs
+@@ -90,6 +90,8 @@ pub enum PreparedModule {
+     Conditional(ConditionalConfig),
+     Gated(GatedConfig),
+     SamplerNetwork,
++    Bc1dWrapper { input_channels: usize, output_channels: usize },
++    Residual,
+     Unsupported,
+ }
+ 
+diff --git a/src/synthesis/voice/prepared/factory.rs b/src/synthesis/voice/prepared/factory.rs
+index 34485dc..e4e5196 100644
+--- a/src/synthesis/voice/prepared/factory.rs
++++ b/src/synthesis/voice/prepared/factory.rs
+@@ -205,6 +205,20 @@ pub(super) fn prepare_operator(
+             }
+             PreparedModule::SamplerNetwork
+         }
++        crate::synthesis::voice::embedded::types::BC1D_WRAPPER_TYPE_ID => {
++            count(children, 1, "BC1D wrapper")?;
++            if payload.len() != 8 {
++                return Err(VoiceError::new("BC1D wrapper requires 8-byte channel header"));
++            }
++            let input_channels = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
++            let output_channels = u32::from_le_bytes(payload[4..8].try_into().unwrap()) as usize;
++            PreparedModule::Bc1dWrapper { input_channels, output_channels }
++        }
++        crate::synthesis::voice::embedded::types::RESIDUAL_V0_TYPE_ID => {
++            empty(payload)?;
++            count(children, 2, "Residual block")?;
++            PreparedModule::Residual
++        }
+         _ => return Ok(None),
+     };
+ 
+diff --git a/src/synthesis/voice/prepared/summary.rs b/src/synthesis/voice/prepared/summary.rs
+index 979e917..738092f 100644
+--- a/src/synthesis/voice/prepared/summary.rs
++++ b/src/synthesis/voice/prepared/summary.rs
+@@ -182,6 +182,13 @@ fn descriptor(
+             true,
+         ),
+         PreparedModule::Sequential => ("sequential", None, None, false),
++        PreparedModule::Bc1dWrapper { input_channels, output_channels } => (
++            "bc1d_wrapper",
++            Some(*input_channels),
++            Some(*output_channels),
++            false,
++        ),
++        PreparedModule::Residual => ("residual", None, None, false),
+         PreparedModule::Embedding(op) => ("embedding", Some(1), Some(op.features()), false),
+         PreparedModule::LayerNorm(op) => (
+             "layer_norm",

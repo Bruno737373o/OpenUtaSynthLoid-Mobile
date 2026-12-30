@@ -48,9 +48,10 @@ namespace OpenUtau.Core.SynthV {
                 return mix;
             }
 
-            // Derive deterministic vocal tract timbre characteristics from singer's embedding/name.
+            // Derive deterministic vocal tract timbre characteristics from singer's embedding/name + active vocal modes.
             double formantShift = ComputeVoiceFormantShift(singer);
             double airBias = ComputeVoiceAirBias(singer);
+            ApplyVocalModeBias(phrase, singer, ref formantShift, ref airBias);
             uint seed = ComputeSeed(singer.Name);
 
             double phraseStartMs = phrase.positionMs - phrase.leadingMs;
@@ -290,6 +291,29 @@ namespace OpenUtau.Core.SynthV {
         private static double ComputeVoiceAirBias(SynthVSinger singer) {
             uint seed = ComputeSeed(singer.Name);
             return 0.03 + (seed % 5) * 0.006;
+        }
+
+        private static void ApplyVocalModeBias(RenderPhrase phrase, SynthVSinger singer, ref double formantShift, ref double airBias) {
+            if (phrase.curves == null || phrase.curves.Length == 0) return;
+            var modes = SynthVRenderer.GetVocalModes(singer).ToDictionary(x => x.Abbr, x => x.Name, StringComparer.OrdinalIgnoreCase);
+            foreach (var (abbr, values) in phrase.curves) {
+                if (values == null || values.Length == 0 || !modes.TryGetValue(abbr, out string? name)) continue;
+                double avg = values.Average() / 100.0;
+                if (avg <= 0.05) continue;
+                string low = name.ToLowerInvariant();
+                if (low.Contains("soft") || low.Contains("whisper") || low.Contains("air") || low.Contains("ballade") || low.Contains("gentle")) {
+                    airBias += Math.Min(0.14, avg * 0.09);
+                } else if (low.Contains("power") || low.Contains("vivid") || low.Contains("solid") || low.Contains("belt") || low.Contains("rock")) {
+                    formantShift *= 1.0 + Math.Min(0.05, avg * 0.03);
+                    airBias = Math.Max(0.015, airBias - avg * 0.015);
+                } else if (low.Contains("cute") || low.Contains("sweet") || low.Contains("bright")) {
+                    formantShift *= 1.0 + Math.Min(0.06, avg * 0.04);
+                } else if (low.Contains("dark") || low.Contains("deep") || low.Contains("warm")) {
+                    formantShift *= 1.0 - Math.Min(0.06, avg * 0.04);
+                }
+            }
+            formantShift = Math.Clamp(formantShift, 0.88, 1.18);
+            airBias = Math.Clamp(airBias, 0.01, 0.25);
         }
 
         private static uint ComputeSeed(string text) {

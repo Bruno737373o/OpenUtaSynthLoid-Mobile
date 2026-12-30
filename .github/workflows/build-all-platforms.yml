@@ -54,28 +54,15 @@ jobs:
   # Android
   # ============================================================
   android:
-    name: 构建 Android ${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      # 矩阵
-      matrix:
-        include:
-          - arch: arm64
-            rid: android-arm64
-
-          - arch: armhf
-            rid: android-arm
-
-          - arch: x64
-            rid: android-x64
+    name: 构建 Android Universal
     uses: ./.github/workflows/build-android.yml
     with:
       version: ${{ inputs.version }}
       build_number: ${{ inputs.build_number }}
       source_sha: ${{ inputs.source_sha }}
       action_run_id: ${{ inputs.action_run_id }}
-      arch: ${{ matrix.arch }}
-      rid: ${{ matrix.rid }}
+      arch: universal
+      rid: ''
       release_signing: false
       version_lyrics: ${{ inputs.version_lyrics }}
     secrets: inherit

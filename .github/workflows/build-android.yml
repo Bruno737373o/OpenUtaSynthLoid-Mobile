@@ -112,15 +112,11 @@ jobs:
           echo "BuildTimestamp=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
           echo "BuildMachine=${RUNNER_OS} / $(uname -srm)" >> "$GITHUB_ENV"
 
-      - name: Baixar libopensv_native.so
-        if: inputs.rid == 'android-arm64'
+      - name: Executar testes automatizados (SynthV / SynthV2 / Vocaloid 4 / Vocaloid 6)
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p OpenUtauMobile.Android/libs/arm64-v8a
-          curl -fL "https://github.com/Bruno737373o/rynthvx-android/releases/download/1.0/libopensv_native.so" \
-            -o OpenUtauMobile.Android/libs/arm64-v8a/libopensv_native.so
-          ls -lh OpenUtauMobile.Android/libs/arm64-v8a/libopensv_native.so
+          dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj --configuration Release --verbosity normal
 
       - name: 解码 Android 签名密钥库
         if: inputs.release_signing
@@ -146,16 +142,22 @@ jobs:
               "-p:AndroidSigningKeyAlias=$KEY_ALIAS"
               "-p:AndroidSigningKeyPass=$KEY_PASSWORD")
           fi
+          runtime_args=(-p:BuildUniversalApk=true)
+          if [ "${{ inputs.arch }}" != "universal" ]; then
+            runtime_args=(--runtime "${{ inputs.rid }}")
+          fi
           dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj \
-            --runtime "${{ inputs.rid }}" \
-            "${signing_args[@]}"
+            "${runtime_args[@]}" "${signing_args[@]}"
 
       - name: 整理 Android 产物
         shell: bash
         run: |
           set -euo pipefail
 
-          PUBLISH_DIR="OpenUtauMobile.Android/bin/Release/net11.0-android37.0/${{ inputs.rid }}/publish"
+          PUBLISH_DIR="OpenUtauMobile.Android/bin/Release/net11.0-android37.0/publish"
+          if [ "${{ inputs.arch }}" != "universal" ]; then
+            PUBLISH_DIR="OpenUtauMobile.Android/bin/Release/net11.0-android37.0/${{ inputs.rid }}/publish"
+          fi
           ARTIFACT_DIR="artifacts/android-${{ inputs.arch }}"
           mkdir -p "$ARTIFACT_DIR"
           SIGNED_APK="$(find "$PUBLISH_DIR" -maxdepth 1 -type f -iname '*-signed.apk' -print -quit)"

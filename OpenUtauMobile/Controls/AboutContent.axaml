@@ -154,11 +154,11 @@
                     Spacing="{x:Static foundation:LayoutTokens.SpaceM}">
             <Border Classes="AboutBrandIcon" HorizontalAlignment="Center" VerticalAlignment="Center"
                     CornerRadius="{x:Static foundation:ShapeTokens.CornerL}" ClipToBounds="True">
-                <Image Source="avares://OpenUtauMobile/Assets/openutau.ico" />
+                <Image Source="avares://OpenUtauMobile/Assets/app-icon.png" />
             </Border>
             <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <Svg Path="avares://OpenUtauMobile/Assets/logotype.svg"
-                     Css="{DynamicResource SvgCss}" Width="240" Stretch="Uniform" />
+                <TextBlock Text="{DynamicResource Home.Brand.Name}"
+                           FontSize="24" FontWeight="Bold" />
             </Viewbox>
         </StackPanel>
 

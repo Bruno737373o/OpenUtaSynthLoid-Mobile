@@ -1,0 +1,130 @@
+diff --git a/src/c_bridge.rs b/src/c_bridge.rs
+index b1c8d03..40d86b1 100644
+--- a/src/c_bridge.rs
++++ b/src/c_bridge.rs
+@@ -33,7 +33,7 @@ fn load_or_get_voice(bank_dir: &str) -> Result<Arc<PreparedVoice>, String> {
+     let inv = VoiceInventory::load(Path::new(bank_dir)).map_err(|e| format!("{e:?}"))?;
+     let voice = inv.prepare().map_err(|e| format!("{e:?}"))?;
+ 
+-    if let Ok(mut guard) = cache.lock() {
++    if !voice.uses_independent_timing() && let Ok(mut guard) = cache.lock() {
+         guard.insert(bank_dir.to_string(), Arc::clone(&voice));
+     }
+     Ok(voice)
+@@ -41,7 +41,18 @@ fn load_or_get_voice(bank_dir: &str) -> Result<Arc<PreparedVoice>, String> {
+ 
+ #[unsafe(no_mangle)]
+ pub extern "C" fn rvx_abi_version() -> u32 {
+-    1
++    2
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn rvx_set_duration_directory(path: *const c_char) -> i32 {
++    if path.is_null() { set_error("Shared duration directory is null"); return -1; }
++    let result = unsafe { CStr::from_ptr(path) }.to_str().map_err(|e| e.to_string())
++        .and_then(|path| crate::synthesis::duration_models::set_mobile_directory(Path::new(path)));
++    match result {
++        Ok(()) => 0,
++        Err(error) => { set_error(error); -1 }
++    }
+ }
+ 
+ #[unsafe(no_mangle)]
+@@ -107,6 +118,19 @@ pub extern "C" fn rvx_render_phrase_json(
+     bank_dir: *const c_char,
+     phrase_json: *const c_char,
+     out_len: *mut usize,
++) -> *mut f32 {
++    rvx_render_phrase_json_v2(bank_dir, phrase_json, std::ptr::null(), out_len,
++        std::ptr::null_mut(), std::ptr::null_mut())
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn rvx_render_phrase_json_v2(
++    bank_dir: *const c_char,
++    phrase_json: *const c_char,
++    language: *const c_char,
++    out_len: *mut usize,
++    out_rate: *mut u32,
++    out_start: *mut f64,
+ ) -> *mut f32 {
+     if bank_dir.is_null() || phrase_json.is_null() || out_len.is_null() {
+         set_error("null argument passed to rvx_render_phrase_json");
+@@ -153,7 +177,13 @@ pub extern "C" fn rvx_render_phrase_json(
+         }
+     };
+ 
+-    let phrase = match score.prepare(phone_tree, voice.family, "english") {
++    let default_language = if language.is_null() { "english" } else {
++        match unsafe { CStr::from_ptr(language) }.to_str() {
++            Ok(value) => value,
++            Err(error) => { set_error(error.to_string()); return std::ptr::null_mut(); }
++        }
++    };
++    let phrase = match score.prepare(phone_tree, voice.family, default_language) {
+         Ok(p) => p,
+         Err(e) => {
+             set_error(format!("failed to prepare phrase: {e:?}"));
+@@ -161,7 +191,12 @@ pub extern "C" fn rvx_render_phrase_json(
+         }
+     };
+ 
+-    let result = match synthesize(&voice, None, &phrase, |_| Ok(())) {
++    let identity = if voice.family.requires_identity() && !voice.uses_independent_timing() {
++        Some(0)
++    } else {
++        None
++    };
++    let result = match synthesize(&voice, identity, &phrase, |_| Ok(())) {
+         Ok(r) => r,
+         Err(e) => {
+             set_error(format!("synthesis failed: {e:?}"));
+@@ -169,6 +204,10 @@ pub extern "C" fn rvx_render_phrase_json(
+         }
+     };
+ 
++    if result.audio.layout().channels() != 1 {
++        set_error("Expected mono output for a single singer");
++        return std::ptr::null_mut();
++    }
+     let mut samples: Vec<f32> = result.audio.samples().to_vec();
+     let len = samples.len();
+     samples.shrink_to_fit();
+@@ -176,6 +215,8 @@ pub extern "C" fn rvx_render_phrase_json(
+     let ptr = Box::into_raw(boxed) as *mut f32;
+     unsafe {
+         *out_len = len;
++        if !out_rate.is_null() { *out_rate = result.audio.sample_rate(); }
++        if !out_start.is_null() { *out_start = result.audio.start_seconds(); }
+     }
+     ptr
+ }
+diff --git a/src/synthesis/duration_models.rs b/src/synthesis/duration_models.rs
+index c57c21b..c8ee89f 100644
+--- a/src/synthesis/duration_models.rs
++++ b/src/synthesis/duration_models.rs
+@@ -3,10 +3,23 @@ mod files;
+ use std::{
+     fs, io,
+     path::{Path, PathBuf},
++    sync::OnceLock,
+ };
+ 
++static MOBILE_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
++
++pub(crate) fn set_mobile_directory(path: &Path) -> Result<(), String> {
++    if !path.is_absolute() || !path.is_dir() {
++        return Err("Shared duration model directory must be an existing absolute directory".into());
++    }
++    let configured = MOBILE_DIRECTORY.get_or_init(|| path.to_path_buf());
++    if configured != path { return Err("Shared duration model directory already configured".into()); }
++    Ok(())
++}
++
+ /// Folder of shared `.dnni` duration models for voices that ship without one.
+ pub fn directory() -> Result<PathBuf, String> {
++    if let Some(path) = MOBILE_DIRECTORY.get() { return Ok(path.clone()); }
+     crate::platform::config_directory().map(|root| root.join("models").join("duration"))
+ }
+ 

@@ -29,6 +29,7 @@ public class SingerDetailViewModel : NavigateViewModelBase, IDisposable
     private readonly bool _isProviderSinger;
     private readonly IDisposable _favoriteSubscription;
     private Task<Bitmap?>? _avatarRequest;
+    private Task<string>? _otherInfoRequest;
 
     // ── Basic Info ──
     /// <summary>外部歌手维护由提供方声明，禁止套用目录递归删除。</summary>
@@ -45,7 +46,7 @@ public class SingerDetailViewModel : NavigateViewModelBase, IDisposable
     public string Voice => _singer.Voice ?? string.Empty;
     public string Web => _singer.Web ?? string.Empty;
     public string Version => _singer.Version ?? string.Empty;
-    public string OtherInfo => _singer.OtherInfo ?? string.Empty;
+    [Reactive] public string OtherInfo { get; private set; } = string.Empty;
     public string Location => _singer.Location ?? string.Empty;
     public string DefaultPhonemizer => _singer.DefaultPhonemizer ?? string.Empty;
 
@@ -83,6 +84,7 @@ public class SingerDetailViewModel : NavigateViewModelBase, IDisposable
         IsFavorite = _singer.IsFavourite;
 
         _ = LoadAvatarAsync();
+        _ = LoadOtherInfoAsync();
 
         // Sync favorite state back to singer
         _favoriteSubscription = this.WhenAnyValue(x => x.IsFavorite)
@@ -93,6 +95,7 @@ public class SingerDetailViewModel : NavigateViewModelBase, IDisposable
     {
         _favoriteSubscription.Dispose();
         _avatarRequest = null;
+        _otherInfoRequest = null;
         AvatarBitmap = null;
         BackCommand.Dispose(); DeleteCommand.Dispose(); OpenWebCommand.Dispose(); SingerActionCommand.Dispose();
     }
@@ -114,6 +117,7 @@ public class SingerDetailViewModel : NavigateViewModelBase, IDisposable
         AvatarBitmap = null;
         this.RaisePropertyChanged(nameof(HasAvatar));
         _ = LoadAvatarAsync();
+        _ = LoadOtherInfoAsync();
         string[] properties = [nameof(SingerName), nameof(SingerId), nameof(SingerType), nameof(Author), nameof(Voice),
             nameof(Web), nameof(Version), nameof(OtherInfo), nameof(Location), nameof(DefaultPhonemizer), nameof(HasAuthor), nameof(HasVoice),
             nameof(HasWeb), nameof(HasVersion), nameof(HasOtherInfo), nameof(HasLocation), nameof(HasDefaultPhonemizer),
@@ -129,6 +133,26 @@ public class SingerDetailViewModel : NavigateViewModelBase, IDisposable
         if (!ReferenceEquals(_avatarRequest, request)) return;
         AvatarBitmap = avatar;
         this.RaisePropertyChanged(nameof(HasAvatar));
+    }
+
+    /// <summary>内置神经声库的模型检查在后台执行，避免详情绑定重复读取文件。</summary>
+    private async Task LoadOtherInfoAsync()
+    {
+        USinger singer = _singer;
+        try
+        {
+            Task<string> request = _otherInfoRequest = singer is OpenUtau.Core.SynthV.SynthVSinger or OpenUtau.Core.Vocaloid.VocaloidSinger
+                ? Task.Run(() => singer.OtherInfo ?? string.Empty)
+                : Task.FromResult(singer.OtherInfo ?? string.Empty);
+            string info = await request;
+            if (!ReferenceEquals(_otherInfoRequest, request)) return;
+            OtherInfo = info;
+            this.RaisePropertyChanged(nameof(HasOtherInfo));
+        }
+        catch (Exception exception)
+        {
+            Log.Warning(exception, "无法读取歌手详细信息 {Singer}", singer.Id);
+        }
     }
 
     private string GetSingerTypeDisplay()

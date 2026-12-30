@@ -30,7 +30,7 @@ using Path = System.IO.Path;
 namespace OpenUtauMobile.Android;
 
 [Activity(
-    Label = "@string/app_name", // Openutau Mobile 预览版
+    Label = "@string/app_name",
     Theme = "@style/MyTheme.NoActionBar",
     Icon = "@drawable/icon",
     MainLauncher = true, // 主activity

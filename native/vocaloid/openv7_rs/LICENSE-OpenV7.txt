@@ -1,0 +1,5 @@
+The upstream OpenV7 C++ VOCOLOID7 renderer package used as the reference for
+this Rust port does not provide a standalone LICENSE file.
+
+This crate's VOCALOID7 synthesis runtime is a Rust port/derivative of that
+reference implementation. See NOTICE.md and README.md in this crate.

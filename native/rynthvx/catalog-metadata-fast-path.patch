@@ -1,0 +1,25 @@
+--- a/src/synthesis/voice/catalog.rs
++++ b/src/synthesis/voice/catalog.rs
+@@ -73,6 +73,12 @@
+     pub warnings: Vec<String>,
+ }
+ 
++// 直接复用目录扫描的资源配置读取，避免为名称和语言加载全部声学张量。
++pub(crate) fn describe_revision(directory: &Path) -> Result<super::VoiceConfiguration> {
++    resource::configuration(directory, &super::format::FormatContext::dnni_v3())
++        .map(|configuration| configuration.metadata)
++}
++
+ impl VoiceCatalog {
+ 
+     pub fn scan(root: &Path) -> Result<Self> {
+--- a/src/synthesis/voice/mod.rs
++++ b/src/synthesis/voice/mod.rs
+@@ -35,6 +35,7 @@
+ mod tree;
+ 
+ pub use catalog::{VoiceArtwork, VoiceAvailability, VoiceCatalog, VoiceCatalogEntry, VoiceProductKey};
++pub(crate) use catalog::describe_revision;
+ pub use config::{Sv1F0ModelConfig, Sv1VoiceFeatures, VoiceConfiguration};
+ pub use duration_frontend::{DURATION_ROOT_TYPE_ID, DurationConfiguration};
+ pub use family::VoiceFamily;

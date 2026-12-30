@@ -89,7 +89,7 @@ namespace OpenUtau.Core.ExpressionGraph {
 
         public bool Accepts(Type type) => type == typeof(UGraphNode);
 
-        public object ReadYaml(IParser parser, Type type) {
+        public object ReadYaml(IParser parser, Type type, ObjectDeserializer rootDeserializer) {
             var node = new UGraphNode();
             parser.Consume<MappingStart>();
             while (!parser.TryConsume<MappingEnd>(out _)) {
@@ -121,7 +121,7 @@ namespace OpenUtau.Core.ExpressionGraph {
             return node;
         }
 
-        public void WriteYaml(IEmitter emitter, object? value, Type type) {
+        public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer serializer) {
             var node = (UGraphNode)value!;
             emitter.Emit(new MappingStart(null, null, true, MappingStyle.Flow));
             Emit(emitter, Id, node.id.ToString(CultureInfo.InvariantCulture));
