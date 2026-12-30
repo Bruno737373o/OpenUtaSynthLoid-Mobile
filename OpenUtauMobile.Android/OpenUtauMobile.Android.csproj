@@ -27,6 +27,7 @@
         <AndroidAsset Include="..\licenses\RynthVX.MIT.txt" Link="Assets\licenses\RynthVX.MIT.txt" />
         <AndroidAsset Include="..\native\vocaloid\openv6\LICENSE.txt" Link="Assets\licenses\OpenV6.MIT.txt" />
         <AndroidAsset Include="..\native\vocaloid\openv7_rs\LICENSE.txt" Link="Assets\licenses\Freeloid.MIT.txt" />
+        <AndroidAsset Include="..\native\vocaloid\openv7_rs\LICENSE-OpenV7.txt" Link="Assets\licenses\LICENSE-OpenV7.txt" />
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="Avalonia.Android" Version="$(AvaloniaVersion)"/>

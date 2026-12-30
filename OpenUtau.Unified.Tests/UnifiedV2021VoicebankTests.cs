@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -461,17 +462,28 @@ public sealed class UnifiedV2021VoicebankTests {
         }
     }
 
-    [Fact]
-    public async Task RealMikuV4pZip_SynthesizesNativelyViaVocaloid4() {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RealMikuV4pArchive_SynthesizesNativelyViaVocaloid4(bool tarGzip) {
         string mikuZip = Path.Combine(DownloadsDir, "mikuv4p.zip");
         if (!File.Exists(mikuZip)) return;
 
         string temp = TestFixtures.CreateTempDir("v2021_real_mikuv4p");
         try {
+            string source = mikuZip;
+            if (tarGzip) {
+                string unpacked = Path.Combine(temp, "original");
+                ZipFile.ExtractToDirectory(mikuZip, unpacked);
+                source = Path.Combine(temp, "mikuv4p.tar.gz");
+                using var file = File.Create(source);
+                using var gzip = new GZipStream(file, CompressionLevel.Fastest);
+                TarFile.CreateFromDirectory(unpacked, gzip, includeBaseDirectory: false);
+            }
             string stage = Path.Combine(temp, "Singers");
             var vocZip = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:vocaloid");
             await BuiltinSingerInstallTransaction.StagePayloadAsync(
-                vocZip, mikuZip, "vocaloid", Encoding.UTF8, Encoding.UTF8, stage,
+                vocZip, source, "vocaloid", Encoding.UTF8, Encoding.UTF8, stage,
                 new Progress<(double, string)>(), CancellationToken.None);
 
             var bank = Assert.Single(VocaloidBankReader.ScanDirectory(stage));

@@ -1,4 +1,10 @@
-# OpenUtaSynthLoid Unified Mobile 2.0.28
+# OpenUtaSynthLoid Mobile 2.0.3.0
+
+## Versão unificada 2.0.3.0
+
+- Integra as melhorias de carregamento e pronúncia com a implementação OpenV6 e OpenV7 do AntiGravity.
+- Importação de bancos `.tar.gz` e `.tgz` em fluxo, com suporte a metadados PAX e identificação de manifestos Freeloid V4.
+- Os arquivos são extraídos em uma área temporária, com proteção contra caminhos externos e links dentro do arquivo.
 
 ## Síntese nativa VOCALOID6 (OpenV6), VOCALOID7 (OpenV7 / Freeloid MIT), pronúncia EN/PT-BR/JA e otimizações (2.0.28)
 
@@ -174,7 +180,7 @@ Para preservar a identidade vocal original de cada banco, o aplicativo **nunca**
 
 ```bash
 dotnet test OpenUtau.Unified.Tests/OpenUtau.Unified.Tests.csproj -c Release --verbosity minimal
-dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -r android-arm64 -p:BuildUniversalApk=false -p:AndroidCreatePackagePerAbi=false -p:Version=2.0.28 -p:BuildNumber=20028
+dotnet publish OpenUtauMobile.Android/OpenUtauMobile.Android.csproj -c Release -r android-arm64 -p:BuildUniversalApk=false -p:AndroidCreatePackagePerAbi=false -p:Version=2.0.3.0 -p:BuildNumber=20032
 ```
 
 O APK `2.0.21` foi validado com 70/70 testes automatizados aprovados (incluindo verificação nativa real dos 94 bancos Flat 1.4 + `vocoder.zip`, `Kasane Teto (Lite)` SV1 AI Lite, `Kasane Teto AI 2` / `GUMI AI 2` / `Yi Xi 2` + `modelos de duração.zip` e `mikuv4p.zip`), `zipalign -c -P 16 4`, assinatura v2/v3 e bibliotecas nativas `arm64-v8a` + `x86_64` alinhadas em `0x4000` (16 KB).

@@ -21,14 +21,14 @@ namespace OpenUtauMobile.Services
         /// <summary>内置入口独立于插件注册、排序和生命周期。</summary>
         public static ImmutableArray<BuiltinSingerInstaller> All =>
         [
-            new("builtin:utau", "UTAU", "utau", [".zip", ".rar", ".uar"]),
-            new("builtin:diffsinger", "DiffSinger", "diffsinger", [".zip", ".rar", ".uar"]),
-            new("builtin:enunu", "ENUNU", "enunu", [".zip", ".rar", ".uar"]),
+            new("builtin:utau", "UTAU", "utau", [".zip", ".rar", ".uar", ".tar.gz", ".tgz"]),
+            new("builtin:diffsinger", "DiffSinger", "diffsinger", [".zip", ".rar", ".uar", ".tar.gz", ".tgz"]),
+            new("builtin:enunu", "ENUNU", "enunu", [".zip", ".rar", ".uar", ".tar.gz", ".tgz"]),
             new("builtin:vogen", "Vogen", null, [".vogeon"]),
-            new("builtin:neutrino", "NEUTRINO", "neutrino", [".zip", ".rar", ".uar"]),
-            new("builtin:synthv", "SynthV / SynthV2 (.zip/.rar/.uar/.sfpk/.svpk/.svpk2)", "synthv", [".zip", ".rar", ".uar", ".sfpk", ".svpk", ".svpk2"]),
+            new("builtin:neutrino", "NEUTRINO", "neutrino", [".zip", ".rar", ".uar", ".tar.gz", ".tgz"]),
+            new("builtin:synthv", "SynthV / SynthV2 (.zip/.rar/.tar.gz/.sfpk/.svpk/.svpk2)", "synthv", [".zip", ".rar", ".uar", ".tar.gz", ".tgz", ".sfpk", ".svpk", ".svpk2"]),
             new("builtin:synthv-pkg", "SynthV1 / Flat / SV2 (.svpk/.svpk2/.sfpk/.dnni/.nofs)", null, [".svpk", ".svpk2", ".sfpk", ".dnni", ".nofs"]),
-            new("builtin:vocaloid", "Vocaloid 4 / 6 / 7 (.zip/.rar/.uar/.7z/.tar.xz)", "vocaloid", [".zip", ".rar", ".uar", ".7z", ".tar.xz", ".txz"]),
+            new("builtin:vocaloid", "Vocaloid 4 / 6 / 7 (.zip/.rar/.7z/.tar.xz/.tar.gz)", "vocaloid", [".zip", ".rar", ".uar", ".7z", ".tar.xz", ".txz", ".tar.gz", ".tgz"]),
             new("builtin:vocaloid-pkg", "Vocaloid 4 / 6 / 7 (.ddb/.vvoice/.v7/.vtb2/.vtmg/.vmanifest)", null, [".ddb", ".ddi", ".vvd", ".vdb", ".v4db", ".v5db", ".v6", ".v6db", ".vvoice", ".v6voice", ".v7", ".v7db", ".v7voice", ".vtb2", ".vpit", ".vtmg", ".vbank", ".onnx", ".vmanifest"]),
         ];
 

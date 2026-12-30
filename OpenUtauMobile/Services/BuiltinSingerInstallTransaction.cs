@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Formats.Tar;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -116,6 +118,13 @@ namespace OpenUtauMobile.Services
             Directory.CreateDirectory(stagingRoot);
             token.ThrowIfCancellationRequested();
 
+            if (installer.IsArchive && (source.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)
+                || source.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase)))
+            {
+                await StageTarGzipAsync(installer, source, singerType, textEncoding, stagingRoot, progress, token);
+                return;
+            }
+
             // Auto-route direct single-file SynthV / Vocaloid installer packages regardless of chosen entry.
             string sourceExt = Path.GetExtension(source).ToLowerInvariant();
             if (sourceExt is ".exe" or ".msi" or ".dll")
@@ -186,6 +195,121 @@ namespace OpenUtauMobile.Services
             else
             {
                 throw new InvalidOperationException($"未知的内置安装器：{installer.Id}");
+            }
+        }
+
+        /// <summary>流式解压 TAR.GZ，避免将完整的解压归档保存在设备上。</summary>
+        private static async Task StageTarGzipAsync(BuiltinSingerInstaller installer, string source,
+            string singerType, Encoding textEncoding, string stagingRoot,
+            IProgress<(double Percent, string Message)> progress, CancellationToken token)
+        {
+            string raw = Path.Combine(stagingRoot, ".tar-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(raw);
+            try
+            {
+                List<string> entries = [];
+                await using (var input = File.OpenRead(source))
+                await using (var gzip = new GZipStream(input, CompressionMode.Decompress))
+                using (var reader = new TarReader(gzip))
+                {
+                    while (await reader.GetNextEntryAsync(copyData: false, cancellationToken: token) is { } entry)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (entry.EntryType is TarEntryType.GlobalExtendedAttributes or TarEntryType.ExtendedAttributes) continue;
+                        string relative = entry.Name.Replace('\\', '/');
+                        while (relative.StartsWith("./", StringComparison.Ordinal)) relative = relative[2..];
+                        if (relative is "" or ".") continue;
+                        if (relative.Split('/').Contains("..")) throw new InvalidDataException("Invalid TAR entry path.");
+                        string destination = Resolve(raw, relative);
+                        if (entry.EntryType == TarEntryType.Directory)
+                        {
+                            Directory.CreateDirectory(destination);
+                            continue;
+                        }
+                        if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile or TarEntryType.ContiguousFile))
+                            throw new InvalidDataException($"Unsupported TAR entry type: {entry.EntryType}");
+
+                        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                        await using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+                        {
+                            if (entry.DataStream != null) await entry.DataStream.CopyToAsync(output, token);
+                        }
+                        try { File.SetLastWriteTimeUtc(destination, entry.ModificationTime.UtcDateTime); }
+                        catch (IOException) { /* 某些移动存储不支持归档中的时间戳。 */ }
+                        catch (UnauthorizedAccessException) { }
+                        catch (ArgumentOutOfRangeException) { }
+                        entries.Add(relative);
+                        progress.Report((input.Length == 0 ? 0 : input.Position * 70d / input.Length, relative));
+                    }
+                }
+                if (entries.Count == 0) throw new InvalidDataException("TAR archive is empty.");
+                string? kind = DetectArchiveEntryKind(entries, token);
+                if (kind == "windows-editor") throw new InvalidDataException(WindowsEditorPackageMessage);
+                if (installer.Id == "builtin:synthv") kind = "synthv";
+                else if (installer.Id == "builtin:vocaloid") kind = "vocaloid";
+
+                if (kind == null)
+                {
+                    string installText = Path.Combine(raw, "install.txt");
+                    if (File.Exists(installText)) File.Delete(installText);
+                }
+                bool hasRootFiles = Directory.EnumerateFiles(raw).Any();
+                if (kind == null) PrepareClassicTar(raw, hasRootFiles, singerType, textEncoding, token);
+                string fileName = Path.GetFileName(source);
+                string name = fileName.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)
+                    ? fileName[..^7] : Path.GetFileNameWithoutExtension(fileName);
+                string destinationRoot = hasRootFiles
+                    ? Path.Combine(stagingRoot, SanitizeFolderName(name, "Voicebank"))
+                    : stagingRoot;
+                Directory.CreateDirectory(destinationRoot);
+                List<string> files = [];
+                List<string> directories = [];
+                Collect(raw, files, directories, token);
+                foreach (string directory in directories)
+                    Directory.CreateDirectory(Resolve(destinationRoot, Path.GetRelativePath(raw, directory)));
+                foreach (string file in files)
+                {
+                    token.ThrowIfCancellationRequested();
+                    File.Move(file, Resolve(destinationRoot, Path.GetRelativePath(raw, file)), overwrite: true);
+                }
+                Directory.Delete(raw, recursive: true);
+
+                if (kind == "synthv") await NormalizeStagedSynthVDirectoriesAsync(stagingRoot, progress, token);
+                else if (kind == "vocaloid") NormalizeStagedVocaloidDirectories(stagingRoot);
+            }
+            finally
+            {
+                if (Directory.Exists(raw)) Directory.Delete(raw, recursive: true);
+            }
+        }
+
+        /// <summary>生成与其他内置经典声库安装入口一致的角色配置。</summary>
+        private static void PrepareClassicTar(string raw, bool hasRootFiles, string singerType,
+            Encoding textEncoding, CancellationToken token)
+        {
+            string[] roots = hasRootFiles ? [raw] : [.. Directory.EnumerateDirectories(raw)];
+            foreach (string root in roots)
+            {
+                token.ThrowIfCancellationRequested();
+                string character = Path.Combine(root, "character.txt");
+                if (!File.Exists(character) && !Directory.EnumerateFiles(root, "character.txt", SearchOption.AllDirectories).Any())
+                    File.WriteAllText(character, "\n");
+            }
+            foreach (string character in Directory.EnumerateFiles(raw, "character.txt", SearchOption.AllDirectories))
+            {
+                token.ThrowIfCancellationRequested();
+                string yaml = Path.ChangeExtension(character, ".yaml");
+                VoicebankConfig config;
+                if (File.Exists(yaml))
+                {
+                    using var input = File.OpenRead(yaml);
+                    config = VoicebankConfig.Load(input);
+                }
+                else config = new VoicebankConfig();
+                if (string.IsNullOrWhiteSpace(config.SingerType)) config.SingerType = singerType;
+                config.TextFileEncoding = textEncoding.WebName;
+                using var output = File.Create(yaml);
+                config.Save(output);
             }
         }
 

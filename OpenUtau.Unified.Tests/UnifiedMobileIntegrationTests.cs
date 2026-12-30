@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -19,6 +20,97 @@ using Xunit;
 namespace OpenUtau.Unified.Tests;
 
 public sealed class UnifiedMobileIntegrationTests {
+    [Theory]
+    [InlineData("builtin:vocaloid")]
+    [InlineData("builtin:utau")]
+    public async Task TarGzipFreeloidV4_ImportsOriginalPairAndManifest(string installerId) {
+        string temp = TestFixtures.CreateTempDir("tar_freeloid_v4");
+        try {
+            string archivePath = Path.Combine(temp, "miku-demo.tar.gz");
+            byte[] ddi = [1, 2, 3, 4];
+            byte[] ddb = [5, 6, 7, 8];
+            using (var file = File.Create(archivePath))
+            using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
+            using (var tar = new TarWriter(gzip)) {
+                tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "./voicebank.json") {
+                    DataStream = new MemoryStream(Encoding.UTF8.GetBytes(
+                        """{"format":"vocaloid4-voicebank","format_version":1,"name":"Demo V4","ddb":"voice.ddb","ddi":"voice.ddi"}""")),
+                });
+                tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "./voice.ddi") { DataStream = new MemoryStream(ddi) });
+                tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "./voice.ddb") { DataStream = new MemoryStream(ddb) });
+            }
+            string stage = Path.Combine(temp, "stage");
+            var installer = BuiltinSingerInstallers.All.Single(i => i.Id == installerId);
+            Assert.Contains(".tar.gz", installer.Extensions);
+            Assert.Contains(".tgz", installer.Extensions);
+            await BuiltinSingerInstallTransaction.StagePayloadAsync(installer, archivePath, installer.SingerType!,
+                Encoding.UTF8, Encoding.UTF8, stage, new Progress<(double, string)>(), CancellationToken.None);
+            var bank = Assert.Single(VocaloidBankReader.ScanDirectory(stage));
+            Assert.Equal(VocaloidBankFamily.Vocaloid4, bank.Family);
+            Assert.Equal("Demo V4", bank.Name);
+            Assert.Equal("miku-demo", Path.GetFileName(bank.Directory));
+            Assert.Equal(ddi, File.ReadAllBytes(Path.Combine(bank.Directory, "voice.ddi")));
+            Assert.Equal(ddb, File.ReadAllBytes(Path.Combine(bank.Directory, "voice.ddb")));
+            Assert.Empty(Directory.EnumerateFiles(stage, "character.txt", SearchOption.AllDirectories));
+            Assert.Equal(3, Directory.EnumerateFiles(bank.Directory, "*", SearchOption.AllDirectories).Count());
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
+    [Fact]
+    public async Task TgzUtau_UsesSelectedEncodingAndPreservesCharacterMetadata() {
+        string temp = TestFixtures.CreateTempDir("tgz_utau");
+        try {
+            string source = Path.Combine(temp, "example.tgz");
+            using (var file = File.Create(source))
+            using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
+            using (var tar = new TarWriter(gzip)) {
+                tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "./Voice/character.txt") {
+                    DataStream = new MemoryStream(Encoding.UTF8.GetBytes("name=Test Voice\n")),
+                });
+                tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "./Voice/oto.ini") {
+                    DataStream = new MemoryStream(Encoding.UTF8.GetBytes("")),
+                });
+            }
+            string stage = Path.Combine(temp, "stage");
+            var installer = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:utau");
+            await BuiltinSingerInstallTransaction.StagePayloadAsync(installer, source, "utau",
+                Encoding.UTF8, Encoding.UTF8, stage, new Progress<(double, string)>(), CancellationToken.None);
+            Assert.Equal("name=Test Voice\n", File.ReadAllText(Path.Combine(stage, "Voice", "character.txt")));
+            using var config = File.OpenRead(Path.Combine(stage, "Voice", "character.yaml"));
+            var voice = OpenUtau.Classic.VoicebankConfig.Load(config);
+            Assert.Equal("utau", voice.SingerType);
+            Assert.Equal("utf-8", voice.TextFileEncoding);
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
+    [Fact]
+    public async Task TarGzipRejectsTraversalWithoutPublishingFiles() {
+        string temp = TestFixtures.CreateTempDir("tar_traversal");
+        try {
+            string source = Path.Combine(temp, "invalid.tar.gz");
+            using (var file = File.Create(source))
+            using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
+            using (var tar = new TarWriter(gzip)) {
+                tar.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, "../outside.txt") {
+                    DataStream = new MemoryStream([42]),
+                });
+            }
+            string stage = Path.Combine(temp, "stage");
+            var installer = BuiltinSingerInstallers.All.Single(i => i.Id == "builtin:vocaloid");
+            await Assert.ThrowsAsync<InvalidDataException>(() => BuiltinSingerInstallTransaction.StagePayloadAsync(
+                installer, source, "vocaloid", Encoding.UTF8, Encoding.UTF8, stage,
+                new Progress<(double, string)>(), CancellationToken.None));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(stage));
+            Assert.False(File.Exists(Path.Combine(temp, "outside.txt")));
+        } finally {
+            TestFixtures.SafeDelete(temp);
+        }
+    }
+
     [Fact]
     public async Task LicensedV6ModelArchive_UsesV6FamilyAndKeepsVoiceModels() {
         string temp = TestFixtures.CreateTempDir("licensed_v6_layout");

@@ -62,11 +62,11 @@ namespace OpenUtau.Core.Vocaloid {
         };
 
         private static readonly string[] V7ManifestFiles = {
-            "v7voice.json", "vocaloid7.json", "v7config.json", "voicebank.json",
+            "v7voice.json", "vocaloid7.json", "v7config.json",
         };
 
         private static readonly string[] GenericManifestFiles = {
-            "vocaloid.json",
+            "vocaloid.json", "voicebank.json",
         };
 
         // Markers belonging to other OpenUtau singer families; never hijack them via generic .onnx/.wav files.
@@ -502,7 +502,8 @@ namespace OpenUtau.Core.Vocaloid {
                     meta.Version = (string?)obj["version"] ?? meta.Version;
                     meta.Language = NormalizeLanguage((string?)obj["language"] ?? (string?)obj["lang"]);
 
-                    string engine = ((string?)obj["engine"] ?? (string?)obj["family"] ?? string.Empty).Trim().ToLowerInvariant();
+                    string engine = ((string?)obj["engine"] ?? (string?)obj["family"] ?? (string?)obj["format"] ?? string.Empty)
+                        .Trim().ToLowerInvariant();
                     if (engine.Contains('7') || jsonName.Contains('7')) {
                         meta.Family = VocaloidBankFamily.Vocaloid7;
                     } else if (engine.Contains('6') || jsonName.Contains('6') || jsonName.StartsWith("ai_", StringComparison.OrdinalIgnoreCase)) {
